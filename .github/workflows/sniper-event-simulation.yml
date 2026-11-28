@@ -154,13 +154,43 @@ jobs:
             --run16-data data/run16/data \
             --run17-data data/run17/data \
             --out report/final_simulation
+      - name: Rebuild open-position tails revealed by the final simulation
+        run: |
+          python -m scripts.sniper_slot_order_reconstruction \
+            --run-name run15 --data-dir ./data/run15/data --out ./report/slot_order_run15_final_open_pass \
+            --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/remaining_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/second_pass_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --open-position-audit-json ./report/open_position_audit/sniper_unresolved_reserve_gap_audit.json \
+            --simulation-json ./report/final_simulation/sniper_event_driven_executable_simulation.json
+          python -m scripts.sniper_slot_order_reconstruction \
+            --run-name run16 --data-dir ./data/run16/data --out ./report/slot_order_run16_final_open_pass \
+            --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/remaining_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/second_pass_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --open-position-audit-json ./report/open_position_audit/sniper_unresolved_reserve_gap_audit.json \
+            --simulation-json ./report/final_simulation/sniper_event_driven_executable_simulation.json
+          python -m scripts.sniper_slot_order_reconstruction \
+            --run-name run17 --data-dir ./data/run17/data --out ./report/slot_order_run17_final_open_pass \
+            --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/remaining_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/second_pass_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --open-position-audit-json ./report/open_position_audit/sniper_unresolved_reserve_gap_audit.json \
+            --simulation-json ./report/final_simulation/sniper_event_driven_executable_simulation.json
+      - name: Run final open-position-corrected executable-value simulation
+        run: |
+          python scripts/sniper_event_driven_executable_sim.py \
+            --run15-data data/run15/data \
+            --run16-data data/run16/data \
+            --run17-data data/run17/data \
+            --out report/final_open_position_simulation
       - name: Audit final remaining candidate-entry reserve gaps
         run: |
           python -m pumpbot.sniper_candidate_gap_audit \
             --run15-data data/run15/data \
             --run17-data data/run17/data \
-            --run15-candidates report/final_simulation/sniper_event_sim_run15_candidates.csv \
-            --run17-candidates report/final_simulation/sniper_event_sim_run17_candidates.csv \
+            --run15-candidates report/final_open_position_simulation/sniper_event_sim_run15_candidates.csv \
+            --run17-candidates report/final_open_position_simulation/sniper_event_sim_run17_candidates.csv \
             --out report/final_candidate_gaps
       - name: Upload simulation reports and ledgers
         uses: actions/upload-artifact@v4
@@ -170,6 +200,7 @@ jobs:
             report/initial_simulation/*
             report/second_pass_simulation/*
             report/final_simulation/*
+            report/final_open_position_simulation/*
             report/remaining_candidate_gaps/*
             report/second_pass_candidate_gaps/*
             report/final_candidate_gaps/*
