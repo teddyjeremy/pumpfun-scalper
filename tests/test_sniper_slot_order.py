@@ -171,3 +171,67 @@ def test_collect_candidate_slots_includes_high_conviction_timer_paths(tmp_path):
     assert 12 in slots
     assert mint in mints
     assert diagnostics["trades_with_reserve_discontinuity"] == 1
+
+
+def test_reconstruct_slot_order_includes_exact_extra_audit_mint_slot_pairs(tmp_path):
+    from pumpbot.slot_order import reconstruct_slot_order
+
+    mint = "AuditExtraMint"
+    other = "UnrelatedMint"
+    _write_jsonl(tmp_path / "sniper_tape_sniper.jsonl", [
+        {"mint": mint, "slot": 99, "signature": "old-event"},
+        {"mint": other, "slot": 99, "signature": "keep-event"},
+    ])
+    _write_jsonl(tmp_path / "sniper_launches_sniper.jsonl", [
+        {"mint": mint, "symbol": "EXTRA", "created_at": 90},
+    ])
+
+    def fake_rows(_block, slot, target_mints, _launches):
+        assert slot == 99
+        assert target_mints == {mint}
+        return ([{
+            "mint": mint, "slot": slot, "signature": "confirmed-event",
+            "block_transaction_index": 2, "block_event_index": 0,
+        }], {"block_transactions": 1})
+
+    with patch("pumpbot.slot_order.collect_candidate_slots", return_value=(set(), set(), {})):
+        with patch("pumpbot.slot_order.rows_from_block", side_effect=fake_rows):
+            report = reconstruct_slot_order(
+                str(tmp_path), str(tmp_path / "report"), "test-key",
+                delay_seconds=0,
+                fetcher=lambda *_args, **_kwargs: {"transactions": []},
+                extra_targets_by_slot={99: {mint}},
+            )
+
+    rows = [json.loads(line) for line in
+            (tmp_path / "sniper_tape_block_ordered_sniper.jsonl").read_text().splitlines()]
+    assert report["candidate_slots"] == [99]
+    assert report["audit_extra_slots"] == [99]
+    assert report["raw_target_rows_replaced"] == 1
+    assert any(row.get("signature") == "confirmed-event" for row in rows)
+    assert any(row.get("signature") == "keep-event" for row in rows)
+    assert not any(row.get("signature") == "old-event" for row in rows)
+
+
+def test_load_extra_targets_merges_candidate_and_open_position_audits(tmp_path):
+    from scripts.sniper_slot_order_reconstruction import _load_extra_targets
+
+    candidate = tmp_path / "candidate.json"
+    open_positions = tmp_path / "open.json"
+    candidate.write_text(json.dumps({
+        "results": [
+            {"run": "run17", "mint": "CandidateMint",
+             "slots": [{"slot": 101}, {"slot": 102}]},
+            {"run": "run15", "mint": "OtherRunMint",
+             "slots": [{"slot": 201}]},
+        ]
+    }), encoding="utf-8")
+    open_positions.write_text(json.dumps({
+        "results": [
+            {"run": "run17", "mint": "OpenMint", "slot": 102},
+            {"run": "run15", "mint": "OtherOpenMint", "slot": 202},
+        ]
+    }), encoding="utf-8")
+
+    result = _load_extra_targets("run17", str(candidate), str(open_positions))
+    assert result == {101: {"CandidateMint"}, 102: {"CandidateMint", "OpenMint"}}
