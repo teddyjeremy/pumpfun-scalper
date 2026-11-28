@@ -1,6 +1,6 @@
 # Sniper event-driven executable-value simulation — final corrected replay (2026-11-28)
 
-<badge label="Final corrected replay" color="success" /> This report supersedes the earlier log-only event-driven simulation results in this file. The strategy rules and execution assumptions were not changed; the event tape was corrected using confirmed Pump inner event-CPI instructions.
+**Status: Final corrected replay.** This report supersedes the earlier log-only event-driven simulation results in this file. The strategy rules and execution assumptions were not changed; the event tape was corrected using confirmed Pump inner event-CPI instructions.
 
 ## Executive result
 
