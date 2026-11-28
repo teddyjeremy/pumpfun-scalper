@@ -117,6 +117,7 @@ def test_full_buy_and_sell_tx_compile_unsigned():
 
 def test_events_from_transaction_prefers_complete_pump_event_cpi_over_logs():
     raw_event = _trade_event()
+    second_event = _trade_event(vsol=40_100_000_000)
     transaction = {
         "transaction": {
             "message": {
@@ -132,6 +133,10 @@ def test_events_from_transaction_prefers_complete_pump_event_cpi_over_logs():
                     "programIdIndex": 0,
                     "accounts": [],
                     "data": base58.b58encode(ANCHOR_EVENT_IX_TAG + raw_event).decode(),
+                }, {
+                    "programIdIndex": 0,
+                    "accounts": [],
+                    "data": base58.b58encode(ANCHOR_EVENT_IX_TAG + second_event).decode(),
                 }],
             }],
             # The same event is also in logs. CPI is the preferred canonical
@@ -144,7 +149,9 @@ def test_events_from_transaction_prefers_complete_pump_event_cpi_over_logs():
 
     events = events_from_transaction(transaction)
 
-    assert len(events) == 1
-    assert events[0][0] == "trade"
-    assert events[0][1]["mint"] == MINT
-    assert events[0][1]["sol_amount"] == 10 ** 8
+    assert len(events) == 2
+    assert all(kind == "trade" for kind, _event in events)
+    assert all(event["mint"] == MINT for _kind, event in events)
+    assert [event["virtual_sol_reserves"] for _kind, event in events] == [
+        40 * 10 ** 9, 40_100_000_000,
+    ]
