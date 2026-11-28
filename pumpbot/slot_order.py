@@ -378,7 +378,7 @@ def reconstruct_slot_order(
             "getBlock uses confirmed canonical blocks; processed websocket events that never landed in a confirmed block are excluded from targeted fetched slots.",
             "Only slots with reserve discontinuities inside the existing latency-lane trade windows are fetched; this is not a full historical backfill of every launch.",
             "A failed block fetch leaves that slot's original callback-order tape rows unchanged.",
-            "A transaction whose confirmed meta.logMessages are unavailable cannot be decoded by this report.",
+            "A transaction with neither recognized inner event-CPI payloads nor usable Program data logs cannot be decoded by this report.",
             "The replay remains a counterfactual fill model, not proof of transaction inclusion or an executable fill.",
         ],
     }
