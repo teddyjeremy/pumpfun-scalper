@@ -122,6 +122,8 @@ def _validate_and_apply(state: dict | None, previous_observed: dict | None,
     max_error = 0.0
     observed_previous = previous_observed
     next_state = dict(state) if state is not None else None
+    if any(int(event.get("cashback_bps") or 0) > 0 or int(event.get("cashback_fee_raw") or 0) > 0 for event in rows):
+        raise ValueError("unsupported_cashback_mode")
     for event in rows:
         if observed_previous is not None:
             check = validate_observed_transition(observed_previous, event, max_formula_error)
