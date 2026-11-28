@@ -281,3 +281,48 @@ def test_trade_event_is_tagged_with_inner_emitting_program(monkeypatch):
     assert events[0]["program_id"] == "6EF8Pump111111111111111111111111111111111"
     assert events[0]["mint"] == "candidate-mint"
     assert events[0]["side"] == "buy"
+
+
+def test_target_event_diagnostics_exposes_unknown_program_data_discriminator(monkeypatch):
+    import base64
+
+    from pumpbot import sniper_candidate_gap_audit as audit
+
+    monkeypatch.setattr(audit, "_bonding_curve_address", lambda _mint: "curve-pda")
+    monkeypatch.setattr(
+        audit,
+        "events_from_logs",
+        lambda _logs: [("trade", {"mint": "target-mint", "is_buy": True})],
+    )
+    unknown_payload = base64.b64encode(b"unknown!" + b"payload").decode()
+    known_payload = base64.b64encode(audit.TRADE_EVENT_DISC + b"payload").decode()
+    logs = [
+        "Program log: Instruction: BuyV3",
+        "Program data: " + unknown_payload,
+        "Program log: Instruction: BuyV3",
+        "Program data: " + known_payload,
+    ]
+    block = {
+        "transactions": [{
+            "transaction": {
+                "signatures": ["trade-signature"],
+                "message": {"accountKeys": ["curve-pda"]},
+            },
+            "meta": {
+                "err": None,
+                "logMessages": logs,
+                "preBalances": [100],
+                "postBalances": [100],
+                "preTokenBalances": [],
+                "postTokenBalances": [],
+                "innerInstructions": [],
+            },
+        }],
+    }
+
+    rows = audit._target_event_transactions(block, "target-mint")
+    assert rows[0]["trade_instruction_log_count"] == 2
+    assert rows[0]["decoded_trade_event_count"] == 1
+    assert rows[0]["instruction_event_count_delta"] == 1
+    assert rows[0]["program_data_diagnostics"][0]["known_event_kind"] is None
+    assert rows[0]["program_data_diagnostics"][1]["known_event_kind"] == "trade"
