@@ -622,7 +622,7 @@ def build_event_simulation(data_dirs: dict[str, str], out_dir: str, **kwargs) ->
         ],
         "limitations": [
             "This is a historical execution proxy, not a signed transaction or confirmed leader-inclusion simulation.",
-            "The 500ms delay is a model assumption; the data contains observed callback times but no measured end-to-end signing, RPC submission, leader inclusion or confirmation latency.",
+            "The 500ms delay and 3-second post-delay entry-order expiry are model assumptions; the data contains observed callback times but no measured end-to-end signing, RPC submission, leader inclusion or confirmation latency.",
             "Actual priority-fee competition, failed submissions, transaction landing probability, rent/account creation costs and SOL/USD movement are not fully modeled.",
             "Only the 90 selected candidate-mint tape streams are merged for wallet scheduling. Other non-candidate mints cannot change the candidate-mint curve, but omitted global events mean this is not a complete chain replay.",
             "Run 15 is an incomplete source capture and must not be treated as a full session.",
