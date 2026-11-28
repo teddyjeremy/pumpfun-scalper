@@ -2,7 +2,7 @@
 
 ## Status and decision
 
-<badge label="Research only — not production-ready" color="warning" />
+**Research-only decision: not production-ready.**
 
 The final corrected replay completed successfully in [workflow run 46184492413](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46184492413). The code and bounded reconstruction workflow were merged in [PR #69](https://github.com/teddyjeremy/pumpfun-scalper/pull/69), merge commit `d65f984c676763c0623cffe1904f969c62cb947f`.
 
