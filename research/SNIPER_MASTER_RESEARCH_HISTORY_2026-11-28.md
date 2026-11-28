@@ -568,3 +568,92 @@ This simulation would improve the historical test but still would not prove live
 - [Run 15 reprocessing](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46163072321)
 - [Run 16 reprocessing](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46163163655)
 - [Run 17 reprocessing](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46163202457)
+
+
+## 13. Full GitHub Actions audit — sniper workflows only (2026-11-28)
+
+This section audits the workflow history from the first dedicated Pump.fun launch-sniper observation through the latest workflow visible at the cut-off. It is deliberately separate from the strategy-result sections above: a workflow execution is not automatically an independent trading experiment.
+
+### 13.1 Scope and counts
+
+The repository Actions API showed 194 total workflow runs across all workflows at the audit time. The sniper-specific workflow families are:
+
+| Workflow | Executions | Successful | Failed | Purpose |
+|---|---:|---:|---:|---|
+| Pump.fun launch sniper paper observation | 17 | 16 | 1 | Original source data collection (Runs 1–17). |
+| Research replay tests | 31 | 26 | 5 | CI/regression tests for sniper research and replay changes. |
+| Reprocess sniper paper observation artifact | 12 | 10 | 2 | Reprocess existing observation artifacts with the latest replay/reconstruction code. |
+| **Total sniper-specific workflow executions** | **60** | **52** | **8** | Three workflow families above. |
+
+This count excludes the generic Python tests workflow, even when it ran on a sniper feature branch: those are ordinary CI checks and not separate research experiments. It also excludes the older **Helius 1-hour paper observation** workflow Runs 1–6. The checked-in workflow explicitly sets `LANES: K,B`, so those sessions belong to the separate K/B system, not the dedicated launch sniper. Do not fold those six Helius runs into sniper observations.
+
+### 13.2 Original source observations
+
+The authoritative source observation sequence is the 17-run register in Section 3 above. All 17 dedicated sniper observation runs are accounted for:
+- Runs 1–14: completed successfully.
+- Run 15: workflow conclusion failed, but its artifact was uploaded and later reprocessed; treat it as an incomplete source capture, not a complete session.
+- Runs 16–17: completed successfully.
+
+The original observation artifacts are named `pumpfun-launch-sniper-1` through `pumpfun-launch-sniper-17`. The existence of an artifact does not override the workflow conclusion or make an incomplete capture complete.
+
+### 13.3 Research replay test workflow — all 31 executions
+
+These are automated tests of research code, not 31 independent market samples. Repeated runs on the same branch represent code/test corrections and must not be counted as additional strategy observations.
+
+| Replay-test run | Branch / focus | Conclusion | Actions run ID |
+|---:|---|---|---:|
+| 1 | wallet-policy-ablation | Success | [46013987788](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46013987788) |
+| 2 | market-microstructure-audit | Success | [46027631790](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46027631790) |
+| 3 | sniper-curve-execution-replay | Success | [46031360211](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46031360211) |
+| 4 | sniper-curve-execution-replay | Failure | [46032640049](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46032640049) |
+| 5–11 | sniper-curve-execution-replay | All success | [46032763635](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46032763635), [46032978141](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46032978141), [46033009250](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46033009250), [46033033369](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46033033369), [46033135717](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46033135717), [46033149419](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46033149419), [46033174866](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46033174866) |
+| 12–14 | sniper-exit-risk-diagnostics | All success | [46036952597](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46036952597), [46037016152](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46037016152), [46037033750](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46037033750) |
+| 15 | curve-replay transaction-boundary correction | Success | [46052100460](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46052100460) |
+| 16 | canonical slot-order replay | Success | [46052951214](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46052951214) |
+| 17 | report-buyer-concentration | Failure | [46054113933](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46054113933) |
+| 18 | report-buyer-concentration | Success | [46054180514](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46054180514) |
+| 19 | sniper-signal-fill-diagnostics | Success | [46114020955](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46114020955) |
+| 20 | paired-flow-curve-replay | Success | [46124615595](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46124615595) |
+| 21–23 | timecap-path-diagnostics | All failed | [46137971720](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46137971720), [46138038982](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46138038982), [46144716224](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46144716224) |
+| 24 | timecap-path-diagnostics | Success | [46144947871](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46144947871) |
+| 25–29 | sniper-curve-path-diagnostics | All success | [46148205401](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46148205401), [46148273019](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46148273019), [46148787720](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46148787720), [46148805128](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46148805128), [46148871248](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46148871248) |
+| 30 | versioned transaction slot-order fix | Success | [46160613612](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46160613612) |
+| 31 | consolidated execution strategy | Success | [46162456849](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46162456849) |
+
+**What the failed test attempts actually tell us:**
+- Replay test #4 failed because the Mayhem V3 non-completing curve fixture was rejected as `unsupported_mayhem_mode`; later curve replay work added the needed support.
+- Replay test #17 failed on the expected buyer HHI fixture (expected 0.41, computed 0.34); the subsequent run #18 passed.
+- Replay tests #21 and #22 failed on exact floating-point comparisons around 20% and -10% path excursions; the test was changed to use tolerances.
+- Replay test #23 exposed a path-boundary bug: post-trigger transactions were included in the pre-trigger excursion calculation (50% observed where 20% was expected). The corrected time-cap path selection was subsequently validated by run #24.
+- These were engineering/test failures, not losing strategy runs. The corrected passing runs are the valid regression checkpoints.
+
+### 13.4 Artifact reprocessing workflow — all 12 executions
+
+These runs reran analysis against already captured observations; they did not create new market observations. Runs 1 and 2 both attempted to reprocess source Run 15 and failed at the “Replay latency lanes against the canonical tape” step, although each uploaded a partial reprocessed artifact. Runs 3–12 completed successfully.
+
+| Reprocessing run | Conclusion | Actions run ID |
+|---:|---|---:|
+| 1 | Failure; partial artifact uploaded | [46112697756](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46112697756) |
+| 2 | Failure; partial artifact uploaded | [46112966452](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46112966452) |
+| 3 | Success | [46113334606](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46113334606) |
+| 4 | Success | [46115827843](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46115827843) |
+| 5 | Success | [46123774391](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46123774391) |
+| 6 | Success | [46126041140](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46126041140) |
+| 7 | Success | [46127205889](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46127205889) |
+| 8 | Success | [46149576590](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46149576590) |
+| 9 | Success | [46149632280](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46149632280) |
+| 10 | Success; source Run 15 | [46163072321](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46163072321) |
+| 11 | Success; source Run 16 | [46163163655](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46163163655) |
+| 12 | Success; source Run 17 | [46163202457](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46163202457) |
+
+Runs 10–12 are the final exact-curve reprocessing set used in Section 7. The earlier reprocessing executions are workflow history and code-validation iterations; they are not extra independent samples and their outputs must not be pooled with the final reprocessing outputs.
+
+### 13.5 Correct accounting rule for future research
+
+Keep four separate ledgers:
+1. **Observation ledger:** Runs 1–17 only; each source tape counted once.
+2. **Research-test ledger:** 31 regression workflow executions; used to establish code correctness, never counted as market evidence.
+3. **Reprocessing ledger:** 12 workflow executions; multiple reprocess attempts may target the same source tape and must not be counted as new observations.
+4. **Strategy-result ledger:** each strategy/replay lane is counted once per source tape and policy; overlapping latency variants and repeated CI runs are not independent trades or sessions.
+
+This audit confirms that the dedicated sniper workflow history starts at Pump.fun launch sniper observation Run 1 (2026-11-26 05:24 UTC). The earlier Helius observation workflow was explicitly K/B-only and is excluded. No additional source observation run before dedicated sniper Run 1 was identified in the repository Actions history at this cut-off.
