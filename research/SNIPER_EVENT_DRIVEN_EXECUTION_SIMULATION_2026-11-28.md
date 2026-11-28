@@ -93,3 +93,16 @@ The workflow artifact `sniper-event-driven-executable-simulation` from Run 46168
 - JSON summary and full trade/candidate/equity ledgers.
 - Per-session CSVs for trades, candidates and equity.
 - Markdown summary report.
+
+
+## Follow-up audit
+
+The follow-up chronology, feed-delay and reserve-gap investigation is documented in [SNIPER_EXECUTION_MODEL_AUDIT_2026-11-28.md](SNIPER_EXECUTION_MODEL_AUDIT_2026-11-28.md). It does not repeat the earlier strategy tests or retune the candidate.
+
+The simulator now rejects callback-time or slot regressions against observation_sequence and treats invalid liquidation marks as unavailable equity instead of returning cash alone. The existing selected candidate streams passed the chronology check.
+
+The two unresolved reserve gaps are now under a targeted confirmed-block audit:
+- Run 15 FROG, slot 474668102. This slot was not included in the previous canonical reconstruction because that scan covered old closed latency-lane trade windows, not this open event-driven position.
+- Run 17 LEANSOL, slot 474986380. This slot was fetched previously; the confirmed block had 208 transactions, 10 without logs and 13 decoded target-mint trade events across the selected mint set. The earlier report did not preserve the per-index detail needed to explain the reserve jump.
+
+The targeted audit checks both boundary signatures, target-mint account references, missing logs and decoded canonical trade events. It will not interpolate missing reserves. The strategy remains paper-only pending that result and forward execution telemetry.
