@@ -22,6 +22,11 @@ EVENT_KEYS = (
 )
 
 
+def _order_value(row: dict, key: str, fallback: int) -> int:
+    value = row.get(key)
+    return int(value) if value is not None else int(fallback)
+
+
 def _load_launches(data_dir: str) -> dict[str, dict]:
     return {
         row["mint"]: row
@@ -344,8 +349,8 @@ def apply_backfills(report: dict) -> dict:
         merged.sort(key=lambda pair: (
             str(pair[1].get("mint") or ""),
             int(pair[1].get("slot") or 0),
-            int(pair[1].get("block_transaction_index", pair[0])),
-            int(pair[1].get("block_event_index", pair[0])),
+            _order_value(pair[1], "block_transaction_index", pair[0]),
+            _order_value(pair[1], "block_event_index", pair[0]),
         ))
         with open(tape_path, "w", encoding="utf-8") as handle:
             for _index, row in merged:
