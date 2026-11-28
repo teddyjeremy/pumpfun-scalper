@@ -43,19 +43,11 @@ jobs:
           gh run download 46163072321 --name sniper-reprocessed-source-46055823769 --dir data/run15
           gh run download 46163163655 --name sniper-reprocessed-source-46116613167 --dir data/run16
           gh run download 46163202457 --name sniper-reprocessed-source-46151642812 --dir data/run17
-          mkdir -p report/gap_audit
-          gh run download 46172368746 --name sniper-unresolved-reserve-gap-audit --dir report/gap_audit
       - name: Rebuild all three canonical tapes using inner event CPI payloads
         run: |
           python -m scripts.sniper_slot_order_reconstruction --data-dir ./data/run15/data --out ./report/slot_order_run15
           python -m scripts.sniper_slot_order_reconstruction --data-dir ./data/run16/data --out ./report/slot_order_run16
           python -m scripts.sniper_slot_order_reconstruction --data-dir ./data/run17/data --out ./report/slot_order_run17
-      - name: Apply verified public-RPC LEANSOL event correction
-        run: |
-          python scripts/apply_sniper_public_rpc_overrides.py \
-            --data-dir data/run17/data \
-            --audit-json report/gap_audit/sniper_unresolved_reserve_gap_audit.json \
-            --out report/sniper_event_overrides.json
       - name: Run chronological executable-value simulation
         run: |
           python scripts/sniper_event_driven_executable_sim.py \
