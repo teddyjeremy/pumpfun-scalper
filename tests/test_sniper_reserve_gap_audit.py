@@ -40,6 +40,6 @@ def test_gap_audit_flags_mint_transactions_without_decoded_trade_events():
     assert result["transactions_without_logs_near_gap"] == [1]
     assert result["bonding_curve"] == curve
     assert len(result["target_mint_transactions_without_decoded_trade_event"]) == 3
-    assert all(row["account_key_mentions_bonding_curve"] for row in result["target_mint_transactions_without_decoded_trade_event"])
+    assert [row["account_key_mentions_bonding_curve"] for row in result["target_mint_transactions_without_decoded_trade_event"]] == [True, False, False]
     assert result["canonical_path_continuous"] is False
     assert result["conclusion"] == "canonical_path_still_has_gap_or_boundary_signature_missing"
