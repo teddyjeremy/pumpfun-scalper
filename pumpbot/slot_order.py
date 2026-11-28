@@ -23,7 +23,7 @@ from .curve_replay import (
     read_jsonl,
     validate_observed_transition,
 )
-from .events import SOL, events_from_logs, spot_quote_per_token
+from .events import SOL, events_from_transaction, spot_quote_per_token
 
 
 def _signature_indices(rows: list[dict]) -> dict[str, int]:
@@ -228,7 +228,7 @@ def rows_from_block(
             transactions_without_logs += 1
             continue
         event_index = 0
-        for kind, event in events_from_logs(logs):
+        for kind, event in events_from_transaction(transaction):
             if kind != "trade" or event.get("mint") not in target_mints:
                 continue
             if event.get("quote_mint") != SOL:
