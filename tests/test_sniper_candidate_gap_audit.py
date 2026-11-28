@@ -213,3 +213,40 @@ def test_target_account_balance_deltas_capture_curve_and_token_changes(monkeypat
     assert len(result["target_account_instructions"]) == 2
     assert result["target_account_instructions"][0]["program_id"] == "pump-program"
     assert result["target_account_instructions"][1]["account_keys"] == ["curve-token-account"]
+
+
+def test_target_event_diagnostics_preserve_nontrade_pump_events(monkeypatch):
+    from pumpbot import sniper_candidate_gap_audit as audit
+
+    monkeypatch.setattr(audit, "_bonding_curve_address", lambda _mint: "curve-pda")
+    monkeypatch.setattr(
+        audit,
+        "events_from_logs",
+        lambda _logs: [("complete", {"mint": "target-mint", "bonding_curve": "curve-pda"})],
+    )
+    block = {
+        "transactions": [{
+            "transaction": {
+                "signatures": ["completion-signature"],
+                "message": {
+                    "accountKeys": ["curve-pda", "pump-program"],
+                    "instructions": [{"programIdIndex": 1, "accounts": [0]}],
+                },
+            },
+            "meta": {
+                "err": None,
+                "logMessages": ["Program data: completion"],
+                "preBalances": [500, 10],
+                "postBalances": [400, 10],
+                "preTokenBalances": [],
+                "postTokenBalances": [],
+                "innerInstructions": [],
+            },
+        }],
+    }
+
+    rows = audit._target_event_transactions(block, "target-mint")
+    assert len(rows) == 1
+    assert rows[0]["signature"] == "completion-signature"
+    assert rows[0]["events"][0]["kind"] == "complete"
+    assert rows[0]["balance_deltas"]["curve_lamport_deltas"][0]["delta_lamports"] == -100
