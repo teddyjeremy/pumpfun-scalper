@@ -59,7 +59,7 @@ jobs:
           python -m scripts.sniper_slot_order_reconstruction \
             --run-name run15 --data-dir ./data/run15/data --out ./report/slot_order_run15 \
             --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
-            --open-position-audit-json ./report/gap_audit/sniper_unresolved_reserve_gap_audit.json
+            --open-position-audit-json ./report/open_position_audit/sniper_unresolved_reserve_gap_audit.json
           python -m scripts.sniper_slot_order_reconstruction \
             --run-name run16 --data-dir ./data/run16/data --out ./report/slot_order_run16 \
             --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
@@ -82,5 +82,6 @@ jobs:
           path: |
             report/sniper_event*
             report/slot_order_*
+            report/open_position_audit/*
           if-no-files-found: error
           retention-days: 30
