@@ -129,6 +129,9 @@ def audit_block(block: dict, case: dict) -> dict:
                 "mentions_bonding_curve": mentions_curve,
                 "target_event_count": len(target_events),
                 "decoded_event_kinds": [kind for kind, _ in decoded],
+                "instruction_lines": [
+                    line for line in logs if line.startswith("Program log: Instruction:")
+                ],
                 "program_data_count": sum(line.startswith("Program data: ") for line in logs),
                 "program_data_prefixes": [
                     line[:180] for line in logs if line.startswith("Program data: ")
@@ -281,6 +284,9 @@ def main() -> None:
                     f"logs={row['log_count']}, parsed event kinds={row.get('decoded_event_kinds')}, "
                     f"Program data lines={row.get('program_data_count')}, "
                     f"target events={row['target_event_count']}"
+                )
+                lines.extend(
+                    f"  - {instruction}" for instruction in row.get("instruction_lines", [])
                 )
                 lines.extend(
                     f"  - {prefix}" for prefix in row.get("program_data_prefixes", [])
