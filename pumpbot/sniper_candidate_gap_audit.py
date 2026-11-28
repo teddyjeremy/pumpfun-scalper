@@ -149,6 +149,111 @@ def _event_key(row: dict) -> tuple:
     return tuple(row.get(key) for key in EVENT_KEYS)
 
 
+def _account_key_list(transaction: dict) -> list[str]:
+    """Return the full account-key vector in Solana message/meta index order."""
+    message = ((transaction.get("transaction") or {}).get("message") or {})
+    keys = []
+    for item in message.get("accountKeys") or []:
+        if isinstance(item, str):
+            keys.append(item)
+        elif isinstance(item, dict):
+            keys.append(str(item.get("pubkey") or ""))
+    meta = transaction.get("meta") or {}
+    loaded = meta.get("loadedAddresses") or {}
+    keys.extend(str(value) for value in loaded.get("writable") or [])
+    keys.extend(str(value) for value in loaded.get("readonly") or [])
+    return keys
+
+
+def _target_account_balance_deltas(transaction: dict, mint: str) -> dict:
+    """Capture actual curve SOL and target-mint token balance deltas for one tx."""
+    curve = _bonding_curve_address(mint)
+    meta = transaction.get("meta") or {}
+    keys = _account_key_list(transaction)
+    curve_indices = [i for i, key in enumerate(keys) if key == curve]
+    pre_lamports = meta.get("preBalances") or []
+    post_lamports = meta.get("postBalances") or []
+    curve_lamport_deltas = []
+    for index in curve_indices:
+        if index < len(pre_lamports) and index < len(post_lamports):
+            curve_lamport_deltas.append({
+                "account_index": index,
+                "pre_lamports": int(pre_lamports[index]),
+                "post_lamports": int(post_lamports[index]),
+                "delta_lamports": int(post_lamports[index]) - int(pre_lamports[index]),
+            })
+
+    def token_map(entries):
+        result = {}
+        for entry in entries or []:
+            if entry.get("mint") != mint:
+                continue
+            index = int(entry.get("accountIndex", -1))
+            amount = int(((entry.get("uiTokenAmount") or {}).get("amount")) or 0)
+            result[index] = {
+                "account_index": index,
+                "account": keys[index] if 0 <= index < len(keys) else None,
+                "owner": entry.get("owner"),
+                "amount": amount,
+            }
+        return result
+
+    pre_tokens = token_map(meta.get("preTokenBalances"))
+    post_tokens = token_map(meta.get("postTokenBalances"))
+    token_deltas = []
+    for index in sorted(set(pre_tokens) | set(post_tokens)):
+        before = pre_tokens.get(index, {"amount": 0, "owner": None, "account": None})
+        after = post_tokens.get(index, {"amount": 0, "owner": None, "account": None})
+        token_deltas.append({
+            "account_index": index,
+            "account": after.get("account") or before.get("account"),
+            "owner": after.get("owner") or before.get("owner"),
+            "pre_amount": before["amount"],
+            "post_amount": after["amount"],
+            "delta_amount": after["amount"] - before["amount"],
+        })
+
+    message = ((transaction.get("transaction") or {}).get("message") or {})
+    outer = message.get("instructions") or []
+    inner_groups = meta.get("innerInstructions") or []
+    instructions = []
+    for group_index, group in enumerate([{"index": -1, "instructions": outer}] + inner_groups):
+        for instruction_index, instruction in enumerate(group.get("instructions") or []):
+            program_index = instruction.get("programIdIndex")
+            program_id = instruction.get("programId")
+            if program_id is None and isinstance(program_index, int) and 0 <= program_index < len(keys):
+                program_id = keys[program_index]
+            account_indices = instruction.get("accounts") or []
+            if isinstance(account_indices, list) and account_indices and isinstance(account_indices[0], dict):
+                account_indices = []
+            touched = [
+                int(index) for index in account_indices
+                if isinstance(index, int) and 0 <= index < len(keys)
+            ]
+            if curve_indices and not set(touched).intersection(curve_indices) and program_id != PUMP_PROGRAM_ID:
+                continue
+            parsed = instruction.get("parsed")
+            instructions.append({
+                "outer_instruction_index": group.get("index", -1),
+                "instruction_index": instruction_index,
+                "program_id": program_id,
+                "program": instruction.get("program"),
+                "parsed_type": parsed.get("type") if isinstance(parsed, dict) else None,
+                "parsed_info": parsed.get("info") if isinstance(parsed, dict) else None,
+                "account_keys": [keys[index] for index in touched],
+                "data_prefix": str(instruction.get("data") or "")[:32],
+            })
+
+    return {
+        "curve_address": curve,
+        "curve_lamport_deltas": curve_lamport_deltas,
+        "target_mint_token_deltas": token_deltas,
+        "target_account_instructions": instructions[:80],
+        "pre_token_balance_count_for_mint": len(pre_tokens),
+        "post_token_balance_count_for_mint": len(post_tokens),
+    }
+
+
 def _unparsed_target_transactions(block: dict, mint: str) -> list[dict]:
     """Expose transactions touching the mint/curve but lacking a decoded trade event."""
     curve = _bonding_curve_address(mint)
@@ -199,6 +304,7 @@ def _unparsed_target_transactions(block: dict, mint: str) -> list[dict]:
                 ][:10],
                 "meta_error": meta.get("err"),
                 "successful_without_decoded_trade": meta.get("err") is None,
+                "balance_deltas": _target_account_balance_deltas(transaction, mint),
             })
     return diagnostics
 
