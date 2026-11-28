@@ -1,10 +1,16 @@
+import base64
 import hashlib
 import struct
+
+import base58
 
 from solders.pubkey import Pubkey
 
 from pumpbot import pumpix as P
-from pumpbot.events import TRADE_EVENT_DISC, decode_trade
+from pumpbot.events import (
+    ANCHOR_EVENT_IX_TAG, PUMP_PROGRAM_ID, TRADE_EVENT_DISC,
+    decode_trade, events_from_transaction,
+)
 
 MINT = "2u2py6mMFuMs9GdxuWMB24WSDrKS9HAwuc3GSvrTpump"
 USER = "D9gQ6RhKEpnobPBUdWY5bPQt2p3zGk3iVz6ChpUi2ArA"
@@ -106,3 +112,46 @@ def test_full_buy_and_sell_tx_compile_unsigned():
         tx = VersionedTransaction.populate(msg, [Signature.default()])
         raw = bytes(tx)
         assert 300 < len(raw) <= 1232          # fits one Solana packet
+
+
+
+def test_events_from_transaction_prefers_complete_pump_event_cpi_over_logs():
+    raw_event = _trade_event()
+    second_event = _trade_event(vsol=40_100_000_000)
+    transaction = {
+        "transaction": {
+            "message": {
+                "accountKeys": [{"pubkey": PUMP_PROGRAM_ID}],
+                "instructions": [],
+            }
+        },
+        "meta": {
+            "loadedAddresses": {"writable": [], "readonly": []},
+            "innerInstructions": [{
+                "index": 0,
+                "instructions": [{
+                    "programIdIndex": 0,
+                    "accounts": [],
+                    "data": base58.b58encode(ANCHOR_EVENT_IX_TAG + raw_event).decode(),
+                }, {
+                    "programIdIndex": 0,
+                    "accounts": [],
+                    "data": base58.b58encode(ANCHOR_EVENT_IX_TAG + second_event).decode(),
+                }],
+            }],
+            # The same event is also in logs. CPI is the preferred canonical
+            # source so it must not be duplicated in the block tape.
+            "logMessages": [
+                "Program data: " + base64.b64encode(raw_event).decode()
+            ],
+        },
+    }
+
+    events = events_from_transaction(transaction)
+
+    assert len(events) == 2
+    assert all(kind == "trade" for kind, _event in events)
+    assert all(event["mint"] == MINT for _kind, event in events)
+    assert [event["virtual_sol_reserves"] for _kind, event in events] == [
+        40 * 10 ** 9, 40_100_000_000,
+    ]

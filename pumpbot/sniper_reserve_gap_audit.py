@@ -11,7 +11,7 @@ import os
 import urllib.request
 
 from pumpbot.curve_replay import validate_observed_transition
-from pumpbot.events import events_from_logs
+from pumpbot.events import events_from_transaction
 from solders.pubkey import Pubkey
 from pumpbot.slot_order import fetch_confirmed_block, rows_from_block
 
@@ -151,7 +151,7 @@ def audit_block(block: dict, case: dict) -> dict:
         meta = transaction.get("meta") or {}
         logs = meta.get("logMessages") or []
         keys = _account_key_strings(transaction)
-        decoded = events_from_logs(logs)
+        decoded = events_from_transaction(transaction)
         target_events = [
             {"kind": kind, **event}
             for kind, event in decoded if event.get("mint") == mint

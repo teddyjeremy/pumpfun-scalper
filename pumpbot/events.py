@@ -147,6 +147,88 @@ def events_from_logs(logs: list[str]) -> list[tuple[str, dict]]:
     return out
 
 
+# Anchor's emit_cpi! instruction wrapper. The following eight bytes precede
+# the normal Anchor event discriminator in Pump's self-CPI event instruction.
+ANCHOR_EVENT_IX_TAG = bytes.fromhex("e445a52e51cb9a1d")
+PUMP_PROGRAM_ID = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+
+
+def _instruction_program_id(instruction: dict, account_keys: list[str]) -> str | None:
+    program_id = instruction.get("programId")
+    if program_id:
+        return str(program_id)
+    index = instruction.get("programIdIndex")
+    if index is None:
+        return None
+    try:
+        index = int(index)
+    except (TypeError, ValueError):
+        return None
+    return account_keys[index] if 0 <= index < len(account_keys) else None
+
+
+def _decode_event_cpi_data(data: str) -> tuple[str, dict] | None:
+    """Decode one Pump Anchor event-CPI instruction; reject other instructions."""
+    try:
+        raw = base58.b58decode(data)
+    except Exception:
+        return None
+    if len(raw) < 16 or raw[:8] != ANCHOR_EVENT_IX_TAG:
+        return None
+    event_raw = raw[8:]
+    discriminator = event_raw[:8]
+    decoders = {
+        TRADE_EVENT_DISC: ("trade", decode_trade),
+        CREATE_EVENT_DISC: ("create", decode_create),
+        COMPLETE_EVENT_DISC: ("complete", decode_complete),
+    }
+    entry = decoders.get(discriminator)
+    if entry is None:
+        return None
+    kind, decoder = entry
+    event = decoder(event_raw)
+    return (kind, event) if event else None
+
+
+def events_from_transaction(transaction: dict) -> list[tuple[str, dict]]:
+    """Decode Pump events from complete inner event-CPI instructions when present.
+
+    Pump's emit_cpi! payloads survive transaction-log truncation. If the
+    transaction contains decoded Pump event-CPI instructions, they are the
+    canonical event source for that transaction; otherwise fall back to logs.
+    This prevents duplicate rows when both CPI payloads and Program data logs
+    contain the same events.
+    """
+    tx = transaction.get("transaction") or {}
+    message = tx.get("message") or {}
+    meta = transaction.get("meta") or {}
+    account_keys = []
+    for item in message.get("accountKeys") or []:
+        if isinstance(item, str):
+            account_keys.append(item)
+        elif isinstance(item, dict):
+            account_keys.append(str(item.get("pubkey") or ""))
+    loaded = meta.get("loadedAddresses") or {}
+    account_keys.extend(str(value) for value in loaded.get("writable") or [])
+    account_keys.extend(str(value) for value in loaded.get("readonly") or [])
+
+    cpi_events = []
+    groups = sorted(
+        meta.get("innerInstructions") or [],
+        key=lambda group: int(group.get("index") or 0),
+    )
+    for group in groups:
+        for instruction in group.get("instructions") or []:
+            if _instruction_program_id(instruction, account_keys) != PUMP_PROGRAM_ID:
+                continue
+            decoded = _decode_event_cpi_data(str(instruction.get("data") or ""))
+            if decoded:
+                cpi_events.append(decoded)
+    if cpi_events:
+        return cpi_events
+    return events_from_logs(meta.get("logMessages") or [])
+
+
 def spot_quote_per_token(vq: int, vt: int, quote_decimals: int = 9) -> float:
     """Curve spot in quote units per whole token (tokens have 6 decimals)."""
     return (vq / 10 ** quote_decimals) / (vt / 1e6) if vq and vt else 0.0
