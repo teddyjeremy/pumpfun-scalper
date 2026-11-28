@@ -281,3 +281,31 @@ def test_trade_event_is_tagged_with_inner_emitting_program(monkeypatch):
     assert events[0]["program_id"] == "6EF8Pump111111111111111111111111111111111"
     assert events[0]["mint"] == "candidate-mint"
     assert events[0]["side"] == "buy"
+
+
+def test_transaction_program_ids_resolves_loaded_address_table_cpis():
+    from pumpbot import sniper_candidate_gap_audit as audit
+
+    transaction = {
+        "transaction": {
+            "message": {
+                "accountKeys": ["payer", "router", "mint"],
+                "instructions": [{"programIdIndex": 1}],
+            }
+        },
+        "meta": {
+            "loadedAddresses": {
+                "writable": ["curve"],
+                "readonly": [audit.PUMP_PROGRAM_ID],
+            },
+            "innerInstructions": [{
+                "index": 0,
+                "instructions": [{"programIdIndex": 4, "accounts": [], "data": ""}],
+            }],
+        },
+    }
+
+    result = audit._transaction_program_ids(transaction)
+    assert result["top_level_program_ids"] == ["router"]
+    assert result["inner_program_ids"] == [audit.PUMP_PROGRAM_ID]
+    assert result["pump_program_invoked"] is True
