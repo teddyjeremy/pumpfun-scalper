@@ -657,3 +657,39 @@ Keep four separate ledgers:
 4. **Strategy-result ledger:** each strategy/replay lane is counted once per source tape and policy; overlapping latency variants and repeated CI runs are not independent trades or sessions.
 
 This audit confirms that the dedicated sniper workflow history starts at Pump.fun launch sniper observation Run 1 (2026-11-26 05:24 UTC). The earlier Helius observation workflow was explicitly K/B-only and is excluded. No additional source observation run before dedicated sniper Run 1 was identified in the repository Actions history at this cut-off.
+
+
+## 14. Event-driven executable-value single-wallet simulation (2026-11-28)
+
+The next step after the strict fixed-candidate replay was implemented and run against the existing final reprocessed artifacts for Runs 15–17. No new observation workflow or strategy sweep was used.
+
+Full report: [SNIPER_EVENT_DRIVEN_EXECUTION_SIMULATION_2026-11-28.md](SNIPER_EVENT_DRIVEN_EXECUTION_SIMULATION_2026-11-28.md)
+
+### Model
+
+- Existing V2 three-transaction sequence and fixed >=1 SOL execution-transaction gross-buy filter.
+- One $10 wallet, one $1 position, one open position maximum.
+- 500ms callback response delay; entry and exit fills require a complete transaction in a strictly later slot.
+- 3-second entry-order expiry after the response-delay threshold, explicitly an assumed order timeout rather than a measured chain behaviour.
+- Exact Pump integer curve buy/sell quotes, observed protocol/creator fees, external transaction reserve replay and $0.0285 round-trip gas.
+- TP +20%, SL -12%, and 30-second timer decisions use executable full-position liquidation proceeds after each complete transaction.
+- No forced liquidation after capture end. Invalid reserve continuity leaves the position unresolved and makes current executable equity unavailable.
+
+### Results
+
+| Session | Candidates | Entries | Closed | W/L | Net realized P&L | Profit factor |
+|---|---:|---:|---:|---:|---:|---:|
+| Run 15 (incomplete) | 51 | 3 | 2 | 2/0 | +$0.534654 | n/a |
+| Run 16 | 10 | 10 | 10 | 1/9 | -$0.373003 | 0.219849 |
+| Run 17 | 29 | 2 | 1 | 1/0 | +$1.153457 | n/a |
+| Pooled closed trades | 90 | 15 | 13 | 4/9 | +$1.315108 | 3.750602 |
+
+Two positions remain unresolved:
+- Run 15 FROG: stop-loss pending, then reserve gap at observation sequence 45176 / slot 474668102.
+- Run 17 LEANSOL: stop-loss pending, then reserve gap at observation sequence 114936 / slot 474986380.
+
+The last valid liquidation quotes (~$0.50818 and ~$0.47625) are stale diagnostic marks, not current executable proceeds. They are excluded from realized P&L and final equity. Drawdown for Runs 15 and 17 is reported only through each last valid curve state; final executable equity is unavailable.
+
+The pooled P&L is highly concentrated: the Run 17 Anthropic winner (+$1.153457) contributes most of the gain. Excluding it, the other 12 closed trades total only +$0.161651 (3W/9L, PF ~1.338). Run 16 alone is negative. This is not proof of a robust edge and does not justify live promotion.
+
+The workflow run and downloadable output artifact are linked in the detailed report. This simulator improves the historical execution model, but actual signing, RPC submission, leader inclusion, priority fees and failed transaction outcomes remain unmeasured.
