@@ -354,3 +354,17 @@ def test_transaction_program_ids_resolves_loaded_address_table_cpis():
     assert result["top_level_program_ids"] == ["router"]
     assert result["inner_program_ids"] == [audit.PUMP_PROGRAM_ID]
     assert result["pump_program_invoked"] is True
+
+
+def test_decode_event_cpi_instruction_recognizes_anchor_trade_event():
+    import base58
+
+    from pumpbot import sniper_candidate_gap_audit as audit
+
+    raw = audit.ANCHOR_EVENT_IX_TAG + audit.TRADE_EVENT_DISC + b"\x00" * 8
+    encoded = base58.b58encode(raw).decode()
+    result = audit._decode_event_cpi_instruction(encoded)
+
+    assert result["is_anchor_event_cpi"] is True
+    assert result["event_discriminator_hex"] == audit.TRADE_EVENT_DISC.hex()
+    assert result["event_kind"] == "trade"
