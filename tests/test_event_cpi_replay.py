@@ -93,3 +93,23 @@ def test_non_pump_inner_instruction_is_not_decoded_as_pump_event():
     transaction["meta"]["innerInstructions"][0]["instructions"][0]["programIdIndex"] = 0
 
     assert events_from_transaction(transaction) == []
+
+
+def test_confirmed_block_rows_use_inner_cpi_events():
+    from pumpbot.slot_order import rows_from_block
+
+    payload = _trade_event(7, 500, 225)
+    mint = base58.b58encode(bytes([7]) * 32).decode()
+    transaction = _transaction_with_cpis([payload])
+    transaction["transaction"]["signatures"] = ["confirmed-trade-signature"]
+    block = {"transactions": [transaction]}
+
+    rows, summary = rows_from_block(block, 123456, {mint}, {})
+
+    assert summary["decoded_target_trade_events"] == 1
+    assert len(rows) == 1
+    assert rows[0]["mint"] == mint
+    assert rows[0]["signature"] == "confirmed-trade-signature"
+    assert rows[0]["side"] == "buy"
+    assert rows[0]["sol_amount_raw"] == 500
+    assert rows[0]["token_amount_raw"] == 225
