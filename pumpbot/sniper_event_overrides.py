@@ -79,6 +79,13 @@ def apply_public_rpc_override(data_dir: str, audit_json_path: str) -> dict:
         i for i, row in enumerate(tape)
         if row.get("mint") == EXPECTED_MINT and int(row.get("slot") or 0) == EXPECTED_SLOT
     )
+    insert_index = sum(
+        1 for row in tape[:first_index]
+        if not (
+            row.get("mint") == EXPECTED_MINT
+            and int(row.get("slot") or 0) == EXPECTED_SLOT
+        )
+    )
     kept = [
         row for row in tape
         if not (
@@ -95,7 +102,7 @@ def apply_public_rpc_override(data_dir: str, audit_json_path: str) -> dict:
         int(row.get("block_transaction_index") or 0),
         int(row.get("block_event_index") or 0),
     ))
-    kept[first_index:first_index] = replacement
+    kept[insert_index:insert_index] = replacement
 
     with open(tape_path, "w", encoding="utf-8") as handle:
         for row in kept:
