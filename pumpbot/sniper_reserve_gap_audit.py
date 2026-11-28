@@ -289,9 +289,28 @@ def main() -> None:
             try:
                 independent_block = _public_rpc_block(int(case["slot"]), public_rpc)
                 independent_audit = audit_block(independent_block, case)
+                def event_key(row):
+                    return tuple(row.get(key) for key in (
+                        "signature", "block_transaction_index", "block_event_index",
+                        "side", "sol_amount_raw", "token_amount_raw",
+                        "virtual_sol_reserves_raw", "virtual_token_reserves_raw",
+                    ))
+                helius_event_keys = {event_key(row) for row in result["confirmed_target_trade_events"]}
+                public_event_keys = {event_key(row) for row in independent_audit["confirmed_target_trade_events"]}
                 result["independent_public_rpc"] = {
                     "endpoint_host": public_rpc.split("/")[2] if "://" in public_rpc else "configured",
                     "block_fingerprints": independent_audit["block_fingerprints"],
+                    "confirmed_target_trade_events": independent_audit["confirmed_target_trade_events"],
+                    "canonical_reserve_continuity": independent_audit["canonical_reserve_continuity"],
+                    "relevant_transactions": independent_audit["relevant_transactions"],
+                    "events_only_in_helius": [
+                        row for row in result["confirmed_target_trade_events"]
+                        if event_key(row) not in public_event_keys
+                    ],
+                    "events_only_in_public_rpc": [
+                        row for row in independent_audit["confirmed_target_trade_events"]
+                        if event_key(row) not in helius_event_keys
+                    ],
                     "same_transaction_order": (
                         result["block_fingerprints"]["signature_order_sha256"]
                         == independent_audit["block_fingerprints"]["signature_order_sha256"]
@@ -351,7 +370,41 @@ def main() -> None:
                 f"- Independent public RPC target trade events match: {independent['same_target_events']}",
                 f"- Independent public RPC target event count matches: {independent['same_target_event_count']}",
                 f"- Independent public RPC path continuous: {independent['canonical_path_continuous']}",
+                f"- Events only in Helius: {len(independent.get('events_only_in_helius', []))}",
+                f"- Events only in public RPC: {len(independent.get('events_only_in_public_rpc', []))}",
             ]
+            if independent.get("events_only_in_public_rpc"):
+                lines += ["", "### Events only returned by independent public RPC", ""]
+                for row in independent["events_only_in_public_rpc"]:
+                    lines.append(
+                        f"- tx#{row.get('block_transaction_index')} event#{row.get('block_event_index')} "
+                        f"{row.get('signature')} {row.get('side')} "
+                        f"SOL={row.get('sol_amount_raw')} tokens={row.get('token_amount_raw')} "
+                        f"virtual SOL={row.get('virtual_sol_reserves_raw')} "
+                        f"virtual tokens={row.get('virtual_token_reserves_raw')}"
+                    )
+            if independent.get("canonical_reserve_continuity"):
+                lines += ["", "### Independent public RPC reserve continuity", ""]
+                for edge in independent["canonical_reserve_continuity"]:
+                    if not edge["ok"]:
+                        lines.append(
+                            f"- tx#{edge['from_transaction_index']} → tx#{edge['to_transaction_index']}: "
+                            f"GAP: {edge['reason']} (relative error={edge['relative_error']})"
+                        )
+            if independent.get("relevant_transactions"):
+                lines += ["", "### Independent public RPC boundary transactions", ""]
+                for row in independent["relevant_transactions"]:
+                    if (result.get("previous_signature_confirmed_index") is not None
+                            and result.get("next_signature_confirmed_index") is not None
+                            and result["previous_signature_confirmed_index"] - 1
+                            <= row["transaction_index"]
+                            <= result["next_signature_confirmed_index"] + 1):
+                        lines.append(
+                            f"- tx#{row['transaction_index']} {row['signature']}: "
+                            f"logs={row['log_count']}, target events={row['target_event_count']}, "
+                            f"mint={row['mentions_target_mint']}, curve={row['mentions_bonding_curve']}, "
+                            f"error={row['meta_error']}"
+                        )
         if result.get("audit_error"):
             lines.append(f"- Audit error: {result['audit_error']}")
             continue
