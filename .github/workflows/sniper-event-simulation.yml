@@ -5,6 +5,7 @@ on:
     paths:
       - "pumpbot/sniper_event_sim.py"
       - "pumpbot/sniper_reserve_gap_audit.py"
+      - "pumpbot/sniper_candidate_gap_audit.py"
       - "pumpbot/events.py"
       - "pumpbot/slot_order.py"
       - "scripts/sniper_event_driven_executable_sim.py"
@@ -73,19 +74,56 @@ jobs:
             --run-name run17 --data-dir ./data/run17/data --out ./report/slot_order_run17 \
             --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
             --open-position-audit-json ./report/open_position_audit/sniper_unresolved_reserve_gap_audit.json
-      - name: Run chronological executable-value simulation
+      - name: Run initial executable-value simulation to identify remaining gaps and open positions
         run: |
           python scripts/sniper_event_driven_executable_sim.py \
             --run15-data data/run15/data \
             --run16-data data/run16/data \
             --run17-data data/run17/data \
-            --out report
+            --out report/initial_simulation
+      - name: Audit remaining candidate-entry reserve gaps
+        run: |
+          python -m pumpbot.sniper_candidate_gap_audit \
+            --run15-data data/run15/data \
+            --run17-data data/run17/data \
+            --run15-candidates report/initial_simulation/sniper_event_sim_run15_candidates.csv \
+            --run17-candidates report/initial_simulation/sniper_event_sim_run17_candidates.csv \
+            --out report/remaining_candidate_gaps
+      - name: Rebuild remaining candidate gaps and complete open-position windows
+        run: |
+          python -m scripts.sniper_slot_order_reconstruction \
+            --run-name run15 --data-dir ./data/run15/data --out ./report/slot_order_run15_second_pass \
+            --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/remaining_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --open-position-audit-json ./report/open_position_audit/sniper_unresolved_reserve_gap_audit.json \
+            --simulation-json ./report/initial_simulation/sniper_event_driven_executable_simulation.json
+          python -m scripts.sniper_slot_order_reconstruction \
+            --run-name run16 --data-dir ./data/run16/data --out ./report/slot_order_run16_second_pass \
+            --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/remaining_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --open-position-audit-json ./report/open_position_audit/sniper_unresolved_reserve_gap_audit.json \
+            --simulation-json ./report/initial_simulation/sniper_event_driven_executable_simulation.json
+          python -m scripts.sniper_slot_order_reconstruction \
+            --run-name run17 --data-dir ./data/run17/data --out ./report/slot_order_run17_second_pass \
+            --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/remaining_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --open-position-audit-json ./report/open_position_audit/sniper_unresolved_reserve_gap_audit.json \
+            --simulation-json ./report/initial_simulation/sniper_event_driven_executable_simulation.json
+      - name: Run final unchanged executable-value simulation
+        run: |
+          python scripts/sniper_event_driven_executable_sim.py \
+            --run15-data data/run15/data \
+            --run16-data data/run16/data \
+            --run17-data data/run17/data \
+            --out report/final_simulation
       - name: Upload simulation reports and ledgers
         uses: actions/upload-artifact@v4
         with:
           name: sniper-event-driven-executable-simulation
           path: |
-            report/sniper_event*
+            report/initial_simulation/*
+            report/final_simulation/*
+            report/remaining_candidate_gaps/*
             report/slot_order_*
             report/open_position_audit/*
           if-no-files-found: error
