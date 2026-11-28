@@ -24,6 +24,7 @@ def main() -> None:
     parser.add_argument("--stake-usd", type=float, default=1.0)
     parser.add_argument("--gas-usd", type=float, default=DEFAULT_GAS_USD)
     parser.add_argument("--delay-seconds", type=float, default=0.5)
+    parser.add_argument("--entry-timeout-seconds", type=float, default=3.0)
     parser.add_argument("--take-profit", type=float, default=0.20)
     parser.add_argument("--stop-loss", type=float, default=-0.12)
     parser.add_argument("--max-hold-seconds", type=float, default=30.0)
@@ -37,6 +38,7 @@ def main() -> None:
         stake_usd=args.stake_usd,
         gas_usd=args.gas_usd,
         delay_seconds=args.delay_seconds,
+        entry_timeout_seconds=args.entry_timeout_seconds,
         take_profit_pct=args.take_profit,
         stop_loss_pct=args.stop_loss,
         max_hold_seconds=args.max_hold_seconds,
