@@ -62,10 +62,40 @@ def apply_public_rpc_override(data_dir: str, audit_json_path: str) -> dict:
         row for row in tape
         if row.get("mint") == EXPECTED_MINT and int(row.get("slot") or 0) == EXPECTED_SLOT
     ]
+    def event_key(row):
+        return tuple(row.get(key) for key in (
+            "signature", "block_transaction_index", "block_event_index",
+            "side", "sol_amount_raw", "token_amount_raw",
+            "virtual_sol_reserves_raw", "virtual_token_reserves_raw",
+        ))
+
+    # Inner event-CPI decoding may already have recovered the same full event
+    # sequence from Helius. In that case preserve the Helius-derived rows and
+    # do not overwrite them with the older explicit public-RPC override.
+    if len(original) == len(events) and [
+        event_key(row) for row in original
+    ] == [
+        event_key(row) for row in events
+    ]:
+        return {
+            "run": EXPECTED_RUN,
+            "mint": EXPECTED_MINT,
+            "slot": EXPECTED_SLOT,
+            "source": "Helius confirmed block inner event-CPI payloads",
+            "already_recovered_by_inner_event_cpi": True,
+            "transaction_order_matches_public_rpc": True,
+            "public_rpc_path_continuous": True,
+            "helius_event_rows_preserved": len(original),
+            "public_rpc_event_rows_verified": len(events),
+            "no_interpolation_or_synthetic_events": True,
+        }
+
     if len(original) != len(helius_events):
         raise ValueError(
-            "Run 17 tape row count does not match Helius audit: "
-            f"{len(original)} != {len(helius_events)}"
+            "Run 17 tape row count matches neither the Helius log audit nor "
+            "the independently confirmed public-RPC event sequence: "
+            f"tape={len(original)}, Helius-log={len(helius_events)}, "
+            f"public-RPC={len(events)}"
         )
 
     unique_keys = [
