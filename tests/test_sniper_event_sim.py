@@ -1,6 +1,6 @@
 import json
 
-from pumpbot.sniper_event_sim import simulate_dataset
+from pumpbot.sniper_event_sim import _equity, simulate_dataset
 
 
 def _write_jsonl(path, rows):
@@ -143,3 +143,41 @@ def test_unfilled_entry_expires_and_does_not_block_next_candidate(tmp_path):
     assert result["summary"]["entries_filled"] == 1
     assert result["summary"]["open_position_at_capture_end"]["mint"] == mint_b
     assert any(row.get("reason") == "entry_fill_timeout" for row in result["candidates"])
+
+
+def test_invalid_executable_mark_is_not_treated_as_cash_only():
+    position = {
+        "curve_state": {
+            "virtual_quote_reserves": 30_000_000_000,
+            "virtual_token_reserves": 0,
+        },
+        "tokens_raw": 1,
+        "last_event": {"fee_bps": 95, "creator_fee_bps": 30},
+    }
+    assert _equity(9.0, position, 71.69) is None
+
+
+def test_candidate_timeline_rejects_observation_time_regression(tmp_path):
+    mint = "ChronologyMint"
+    first = _buy(mint, "signal", 10, 20_000_000,
+                 30_000_000_000, 1_000_000_000_000_000, 700_000_000_000_000)
+    second = _buy(mint, "later-sequence", 11, 20_000_000,
+                  first["virtual_sol_reserves_raw"],
+                  first["virtual_token_reserves_raw"],
+                  first["real_token_reserves_raw"])
+    _write_jsonl(tmp_path / "sniper_tape_block_ordered_sniper.jsonl", [first, second])
+    _write_jsonl(tmp_path / "sniper_transactions_sniper.jsonl", [
+        {"mint": mint, "signature": "signal", "observation_sequence": 1,
+         "observed_at_epoch": 100.0, "timestamp": 100, "slot": 10},
+        {"mint": mint, "signature": "later-sequence", "observation_sequence": 2,
+         "observed_at_epoch": 99.0, "timestamp": 99, "slot": 11},
+    ])
+    _write_jsonl(tmp_path / "sniper_launches_sniper.jsonl", [])
+    _write_jsonl(tmp_path / "sniper_v2_trades_sniper.jsonl", [
+        {"mint": mint, "symbol": "CHRONO", "entry_signature": "signal",
+         "entry_sequence": 1, "entry_slot": 10, "entry_buy_sol": 1.2},
+    ])
+
+    import pytest
+    with pytest.raises(ValueError, match="observed_at_epoch regresses"):
+        simulate_dataset(str(tmp_path), run_label="chronology", sol_usd=71.69)
