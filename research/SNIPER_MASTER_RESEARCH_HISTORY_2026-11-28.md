@@ -661,6 +661,8 @@ This audit confirms that the dedicated sniper workflow history starts at Pump.fu
 
 ## 14. Event-driven executable-value single-wallet simulation (2026-11-28)
 
+> Historical first-pass log-only results below are superseded by Section 16. The confirmed event-CPI reconstruction changed the tape and final session outcomes; use the corrected report for current conclusions.
+
 The next step after the strict fixed-candidate replay was implemented and run against the existing final reprocessed artifacts for Runs 15–17. No new observation workflow or strategy sweep was used.
 
 Full report: [SNIPER_EVENT_DRIVEN_EXECUTION_SIMULATION_2026-11-28.md](SNIPER_EVENT_DRIVEN_EXECUTION_SIMULATION_2026-11-28.md)
@@ -697,6 +699,8 @@ The workflow run and downloadable output artifact are linked in the detailed rep
 
 ## 15. Execution-model audit and unresolved reserve-gap follow-up (2026-11-28)
 
+> This records the intermediate audit state. The gaps were subsequently resolved through confirmed Pump event-CPI reconstruction; see Section 16.
+
 Detailed report: [SNIPER_EXECUTION_MODEL_AUDIT_2026-11-28.md](SNIPER_EXECUTION_MODEL_AUDIT_2026-11-28.md)
 
 No previous strategy experiment was repeated. The follow-up audited the merged event-driven simulator, candidate timeline chronology, callback feed delay, and the two unresolved open-position reserve gaps.
@@ -723,3 +727,38 @@ No previous strategy experiment was repeated. The follow-up audited the merged e
 ### Strategy decision
 
 Keep the existing candidate, >=1 SOL gate, one-position policy, stake, TP/SL and time cap unchanged. No further broad parameter sweep is justified. Remain paper-only. The targeted block audit must be reviewed before any curve-path logic is changed. Genuine execution realism still requires forward telemetry for decision, serialization, RPC send/acknowledgement, signature status, confirmed slot and failure reason; the historical feed data cannot provide that.
+
+
+## 16. Confirmed Pump event-CPI reconstruction and final corrected replay (2026-11-28)
+
+The final data audit found that some successful Pump transactions emitted more trade events through Anchor `emit_cpi!` inner instructions than were present in their transaction logs. Helius and an independent Solana public RPC agreed on confirmed transaction order and the complete inner event-CPI sequences. The log-only tape had therefore omitted real trade events even though the two RPCs appeared to agree.
+
+### Data correction
+
+- The transaction decoder now resolves static and address-table-loaded program IDs and decodes Pump Anchor event-CPI payloads.
+- Confirmed-block tape reconstruction uses complete event-CPI instructions in transaction/instruction order, falling back to logs only when no recognized event-CPI payload exists.
+- The original 19 candidate-entry reserve-gap paths were reconstructed from identical Helius/PublicNode event-CPI sequences. All 19 became reserve-continuous.
+- The final candidate-entry gap audit reports zero remaining reserve-gap cases.
+- Five unique open-position boundary cases were independently checked and reconstructed continuously: Run 15 FROG (two mints), Run 15 AI, Run 17 FREEFALL, and Run 17 LEANSOL.
+- A final open-position-tail rebuild resolved the Run 15 AI path. Run 15 now has 47 closed trades and no open position.
+- Run 17 ends with one OPIUMBIRD position with a valid curve path; its stop-loss exit did not fill before capture end. Last observed executable liquidation estimate is approximately $0.340874, not a realized exit.
+
+Implementation: [PR #69](https://github.com/teddyjeremy/pumpfun-scalper/pull/69). Final corrected replay: [workflow run 46184492413](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46184492413). Detailed results: [SNIPER_EVENT_DRIVEN_EXECUTABLE_SIMULATION_RESULTS_2026-11-28.md](SNIPER_EVENT_DRIVEN_EXECUTABLE_SIMULATION_RESULTS_2026-11-28.md).
+
+### Final corrected results
+
+| Session | Closed trades | W/L | Net realized P&L | Profit factor |
+|---|---:|---:|---:|---:|
+| Run 15* | 47 | 36/11 | +$3.842970 | 2.010548 |
+| Run 16 | 10 | 1/9 | -$0.373003 | 0.219849 |
+| Run 17 | 14 | 5/9 | -$2.727459 | 0.404198 |
+
+Across the three separate sessions: 71 closed trades, 42 wins / 29 losses, +$0.742508 net, PF 1.083816. Excluding incomplete Run 15, the two complete sessions total -$3.100462 across 24 closed trades, PF 0.386765.
+
+*Run 15 remains an incomplete source capture and cannot validate a full session. Run 17's open OPIUMBIRD loss is excluded from realized P&L because no exit fill occurred.
+
+### Strategy decision
+
+The data reconstruction issue is resolved for the audited candidate and open-position paths, but the V2 strategy is **not production-ready**. Both complete sessions are negative; the positive pooled result depends on the incomplete Run 15 capture. No live funds should be used.
+
+Do not repeat the already completed broad sweeps of buyer count, SOL-volume thresholds, delay lanes, wallet guards, HHI, or follow-through. If research continues, investigate a genuinely different signal using existing data and validate it with forward paper execution telemetry. Do not start another broad parameter grid.
