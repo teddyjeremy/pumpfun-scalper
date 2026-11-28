@@ -289,6 +289,50 @@ def _events_with_program_ids(logs: list[str]) -> list[dict]:
     return tagged
 
 
+def _transaction_program_ids(transaction: dict) -> dict:
+    """Resolve top-level and CPI program IDs, including address-table-loaded programs."""
+    tx = transaction.get("transaction") or {}
+    meta = transaction.get("meta") or {}
+    message = tx.get("message") or {}
+    ordered_keys = []
+    for item in message.get("accountKeys") or []:
+        if isinstance(item, str):
+            ordered_keys.append(item)
+        elif isinstance(item, dict) and item.get("pubkey"):
+            ordered_keys.append(str(item["pubkey"]))
+    loaded = meta.get("loadedAddresses") or {}
+    ordered_keys.extend(str(value) for value in loaded.get("writable") or [])
+    ordered_keys.extend(str(value) for value in loaded.get("readonly") or [])
+
+    def resolve(instruction: dict) -> str | None:
+        if instruction.get("programId"):
+            return str(instruction["programId"])
+        index = instruction.get("programIdIndex")
+        if index is None:
+            return None
+        index = int(index)
+        return ordered_keys[index] if 0 <= index < len(ordered_keys) else None
+
+    top_level = [
+        program_id for program_id in (
+            resolve(instruction) for instruction in message.get("instructions") or []
+        ) if program_id
+    ]
+    inner = [
+        program_id
+        for group in meta.get("innerInstructions") or []
+        for program_id in (
+            resolve(instruction) for instruction in group.get("instructions") or []
+        )
+        if program_id
+    ]
+    return {
+        "top_level_program_ids": top_level,
+        "inner_program_ids": inner,
+        "pump_program_invoked": PUMP_PROGRAM_ID in top_level or PUMP_PROGRAM_ID in inner,
+    }
+
+
 def _unparsed_target_transactions(block: dict, mint: str) -> list[dict]:
     """Expose transactions touching the mint/curve but lacking a decoded trade event."""
     curve = _bonding_curve_address(mint)
@@ -300,41 +344,9 @@ def _unparsed_target_transactions(block: dict, mint: str) -> list[dict]:
         meta = transaction.get("meta") or {}
         logs = meta.get("logMessages") or []
         keys = _account_key_strings(transaction)
-        message = (tx.get("message") or {})
-        ordered_keys = []
-        for item in message.get("accountKeys") or []:
-            if isinstance(item, str):
-                ordered_keys.append(item)
-            elif isinstance(item, dict) and item.get("pubkey"):
-                ordered_keys.append(str(item["pubkey"]))
-        loaded = meta.get("loadedAddresses") or {}
-        ordered_keys.extend(str(value) for value in loaded.get("writable") or [])
-        ordered_keys.extend(str(value) for value in loaded.get("readonly") or [])
-
-        def resolve_program_id(instruction: dict) -> str | None:
-            if instruction.get("programId"):
-                return str(instruction["programId"])
-            index = instruction.get("programIdIndex")
-            if index is None:
-                return None
-            index = int(index)
-            return ordered_keys[index] if 0 <= index < len(ordered_keys) else None
-
-        top_level_program_ids = [
-            program_id for program_id in (
-                resolve_program_id(instruction)
-                for instruction in message.get("instructions") or []
-            ) if program_id
-        ]
-        inner_program_ids = [
-            program_id
-            for group in meta.get("innerInstructions") or []
-            for program_id in (
-                resolve_program_id(instruction)
-                for instruction in group.get("instructions") or []
-            )
-            if program_id
-        ]
+        program_info = _transaction_program_ids(transaction)
+        top_level_program_ids = program_info["top_level_program_ids"]
+        inner_program_ids = program_info["inner_program_ids"]
         decoded = events_from_logs(logs)
         target_events = [
             event for _kind, event in decoded if event.get("mint") == mint
@@ -367,10 +379,7 @@ def _unparsed_target_transactions(block: dict, mint: str) -> list[dict]:
                 ),
                 "top_level_program_ids": top_level_program_ids,
                 "inner_program_ids": inner_program_ids,
-                "pump_program_invoked_in_instructions": (
-                    PUMP_PROGRAM_ID in top_level_program_ids
-                    or PUMP_PROGRAM_ID in inner_program_ids
-                ),
+                "pump_program_invoked_in_instructions": program_info["pump_program_invoked"],
                 "program_data_count": sum(
                     line.startswith("Program data: ") for line in logs
                 ),
@@ -442,6 +451,7 @@ def _target_event_transactions(block: dict, mint: str) -> list[dict]:
             "transaction_index": transaction_index,
             "signature": signature,
             "meta_error": meta.get("err"),
+            **_transaction_program_ids(transaction),
             "events": target_events,
             "instruction_lines": instruction_lines,
             "trade_instruction_log_count": trade_instruction_count,
@@ -737,6 +747,10 @@ def main() -> None:
         for slot in row.get("slots", []):
             for provider in ("helius", "public"):
                 for tx in slot.get(f"{provider}_target_event_transactions", []):
+                    lines.append(
+                        f"  - {provider} transaction programs: top-level={tx.get('top_level_program_ids')}, "
+                        f"inner={tx.get('inner_program_ids')}, Pump invoked={tx.get('pump_program_invoked')}"
+                    )
                     for event in tx.get("events", []):
                         lines.append(
                             f"- {provider} decoded {event.get('kind')} event in tx#{tx['transaction_index']} "

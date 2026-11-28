@@ -326,3 +326,31 @@ def test_target_event_diagnostics_exposes_unknown_program_data_discriminator(mon
     assert rows[0]["instruction_event_count_delta"] == 1
     assert rows[0]["program_data_diagnostics"][0]["known_event_kind"] is None
     assert rows[0]["program_data_diagnostics"][1]["known_event_kind"] == "trade"
+
+
+def test_transaction_program_ids_resolves_loaded_address_table_cpis():
+    from pumpbot import sniper_candidate_gap_audit as audit
+
+    transaction = {
+        "transaction": {
+            "message": {
+                "accountKeys": ["payer", "router", "mint"],
+                "instructions": [{"programIdIndex": 1}],
+            }
+        },
+        "meta": {
+            "loadedAddresses": {
+                "writable": ["curve"],
+                "readonly": [audit.PUMP_PROGRAM_ID],
+            },
+            "innerInstructions": [{
+                "index": 0,
+                "instructions": [{"programIdIndex": 4, "accounts": [], "data": ""}],
+            }],
+        },
+    }
+
+    result = audit._transaction_program_ids(transaction)
+    assert result["top_level_program_ids"] == ["router"]
+    assert result["inner_program_ids"] == [audit.PUMP_PROGRAM_ID]
+    assert result["pump_program_invoked"] is True
