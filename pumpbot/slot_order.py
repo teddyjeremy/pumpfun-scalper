@@ -402,6 +402,12 @@ def reconstruct_slot_order(
             1 for row in original_rows
             if (row.get("mint"), int(row.get("slot") or 0)) in replace_pairs
         ),
+        "additional_trade_events_vs_original": (
+            len(block_rows) - sum(
+                1 for row in original_rows
+                if (row.get("mint"), int(row.get("slot") or 0)) in replace_pairs
+            )
+        ),
         "scan": scan,
         "block_summaries": block_summaries,
         "ordered_tape_file": os.path.basename(ordered_path),
@@ -426,6 +432,8 @@ def reconstruct_slot_order(
         f"- Failed: {len(fetch_errors)}",
         f"- Target mints: {len(all_target_mints)}",
         f"- Decoded target trade events: {len(block_rows)}",
+        f"- Original target rows replaced: {report['raw_target_rows_replaced']}",
+        f"- Net additional trade events vs original: {report['additional_trade_events_vs_original']}",
         f"- Newly recovered target signatures: {len(block_signatures - original_signatures)}",
         f"- Ordered tape rows: {len(ordered_rows)}",
         "",
