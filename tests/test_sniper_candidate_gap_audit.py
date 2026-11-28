@@ -41,9 +41,9 @@ def test_derive_first_gap_uses_simulator_entry_pending_boundary(tmp_path):
          "observed_at_epoch": 1.1, "slot": 10},
     ])
     _write_jsonl(tmp_path / "sniper_tape_block_ordered_sniper.jsonl", [
-        _event("entry", 10, 100, 1000, "buy", 10, 82),
-        # Reserve delta says 80 tokens, but integer curve quote predicts 82.
-        _event("bad", 10, 110, 920, "buy", 10, 80),
+        _event("entry", 10, 110, 918, "buy", 10, 82),
+        # Reserve delta claims 11 SOL for a 10 SOL buy.
+        _event("bad", 10, 121, 838, "buy", 10, 80),
     ])
     candidate_csv = tmp_path / "candidates.csv"
     candidate_csv.write_text(
@@ -63,7 +63,7 @@ def test_derive_first_gap_uses_simulator_entry_pending_boundary(tmp_path):
 
 def test_path_between_checks_canonical_event_sequence():
     rows = [
-        _event("entry", 10, 100, 1000, "buy", 10, 82),
+        _event("entry", 10, 110, 918, "buy", 10, 82),
         _event("middle", 11, 100, 1018, "sell", 10, 100),
         _event("exit", 12, 110, 934, "buy", 10, 84),
     ]
