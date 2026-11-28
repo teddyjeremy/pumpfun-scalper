@@ -16,7 +16,12 @@ import urllib.error
 from collections import defaultdict
 
 from pumpbot.curve_replay import read_jsonl, validate_observed_transition
-from pumpbot.events import COMPLETE_EVENT_DISC, CREATE_EVENT_DISC, TRADE_EVENT_DISC, events_from_logs
+import base58
+
+from pumpbot.events import (
+    COMPLETE_EVENT_DISC, CREATE_EVENT_DISC, TRADE_EVENT_DISC,
+    decode_complete, decode_create, decode_trade, events_from_logs,
+)
 from pumpbot.slot_order import fetch_confirmed_block, rows_from_block
 from pumpbot.sniper_reserve_gap_audit import (
     _account_key_strings,
@@ -166,6 +171,43 @@ def _account_key_list(transaction: dict) -> list[str]:
     return keys
 
 
+ANCHOR_EVENT_IX_TAG = bytes.fromhex("e445a52e51cb9a1d")
+
+
+def _decode_event_cpi_instruction(data_base58: str) -> dict:
+    """Decode Anchor emit_cpi event envelope, preserving unknown event discriminators."""
+    try:
+        raw = base58.b58decode(data_base58)
+    except Exception as exc:
+        return {"is_anchor_event_cpi": False, "decode_error": type(exc).__name__}
+    if len(raw) < 16 or raw[:8] != ANCHOR_EVENT_IX_TAG:
+        return {
+            "is_anchor_event_cpi": False,
+            "data_length": len(raw),
+            "data_prefix_hex": raw[:24].hex(),
+        }
+    discriminator = raw[8:16]
+    body = raw[16:]
+    decoders = {
+        TRADE_EVENT_DISC: ("trade", decode_trade),
+        CREATE_EVENT_DISC: ("create", decode_create),
+        COMPLETE_EVENT_DISC: ("complete", decode_complete),
+    }
+    kind_and_decoder = decoders.get(discriminator)
+    result = {
+        "is_anchor_event_cpi": True,
+        "event_discriminator_hex": discriminator.hex(),
+        "event_kind": kind_and_decoder[0] if kind_and_decoder else None,
+        "payload_length": len(body),
+    }
+    if kind_and_decoder:
+        try:
+            result["decoded_event"] = kind_and_decoder[1](raw[8:])
+        except Exception as exc:
+            result["decode_error"] = f"{type(exc).__name__}: {exc}"
+    return result
+
+
 def _target_account_balance_deltas(transaction: dict, mint: str) -> dict:
     """Capture actual curve SOL and target-mint token balance deltas for one tx."""
     curve = _bonding_curve_address(mint)
@@ -219,6 +261,7 @@ def _target_account_balance_deltas(transaction: dict, mint: str) -> dict:
     outer = message.get("instructions") or []
     inner_groups = meta.get("innerInstructions") or []
     instructions = []
+    event_cpi_diagnostics = []
     for group_index, group in enumerate([{"index": -1, "instructions": outer}] + inner_groups):
         for instruction_index, instruction in enumerate(group.get("instructions") or []):
             program_index = instruction.get("programIdIndex")
@@ -235,15 +278,25 @@ def _target_account_balance_deltas(transaction: dict, mint: str) -> dict:
             if watched_account_indices and not set(touched).intersection(watched_account_indices) and program_id != PUMP_PROGRAM_ID:
                 continue
             parsed = instruction.get("parsed")
+            data_base58 = str(instruction.get("data") or "")
+            outer_instruction_index = group.get("index", -1)
+            if program_id == PUMP_PROGRAM_ID and outer_instruction_index >= 0:
+                event_cpi_diagnostics.append({
+                    "outer_instruction_index": outer_instruction_index,
+                    "instruction_index": instruction_index,
+                    "signature_data_base58": data_base58,
+                    **_decode_event_cpi_instruction(data_base58),
+                })
             instructions.append({
-                "outer_instruction_index": group.get("index", -1),
+                "outer_instruction_index": outer_instruction_index,
                 "instruction_index": instruction_index,
                 "program_id": program_id,
                 "program": instruction.get("program"),
                 "parsed_type": parsed.get("type") if isinstance(parsed, dict) else None,
                 "parsed_info": parsed.get("info") if isinstance(parsed, dict) else None,
                 "account_keys": [keys[index] for index in touched],
-                "data_prefix": str(instruction.get("data") or "")[:32],
+                "data_prefix": data_base58[:32],
+                "data_base58": data_base58 if program_id == PUMP_PROGRAM_ID else None,
             })
 
     return {
@@ -251,6 +304,7 @@ def _target_account_balance_deltas(transaction: dict, mint: str) -> dict:
         "curve_lamport_deltas": curve_lamport_deltas,
         "target_mint_token_deltas": token_deltas,
         "target_account_instructions": instructions[:80],
+        "event_cpi_diagnostics": event_cpi_diagnostics,
         "pre_token_balance_count_for_mint": len(pre_tokens),
         "post_token_balance_count_for_mint": len(post_tokens),
     }
@@ -777,6 +831,16 @@ def main() -> None:
                     if tx.get("instruction_event_count_delta"):
                         lines.extend(
                             f"  - Trace: {line}" for line in tx.get("relevant_log_trace", [])
+                        )
+                    for cpi in tx.get("balance_deltas", {}).get("event_cpi_diagnostics", []):
+                        lines.append(
+                            f"  - Event CPI outer_ix={cpi['outer_instruction_index']} "
+                            f"inner_ix={cpi['instruction_index']}: "
+                            f"Anchor event={cpi.get('is_anchor_event_cpi')}, "
+                            f"kind={cpi.get('event_kind')}, "
+                            f"discriminator={cpi.get('event_discriminator_hex')}, "
+                            f"decoded={bool(cpi.get('decoded_event'))}, "
+                            f"decode_error={cpi.get('decode_error')}"
                         )
             lines.append(
                 f"- Slot {slot['slot']}: transaction order matches={slot['same_transaction_order']}; "
