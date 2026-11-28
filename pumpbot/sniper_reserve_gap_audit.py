@@ -7,7 +7,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from collections import defaultdict
 
 from pumpbot.curve_replay import validate_observed_transition
 from pumpbot.events import events_from_logs
