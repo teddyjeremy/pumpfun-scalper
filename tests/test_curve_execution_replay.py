@@ -258,11 +258,22 @@ def test_timer_exit_uses_a_post_timer_later_slot_transaction():
         })
 
     buy("entry-decision", 10, 100, 20_000_000)
-    buy("entry-fill", 11, 101, 10_000_000)
-    buy("pre-timer", 12, 130, 10_000_000)
-    buy("timer-slot-tail", 12, 131, 10_000_000)
-    buy("timer-exit-fill", 13, 132, 10_000_000)
+    buy("early-entry-candidate", 11, 101, 10_000_000)
+    buy("entry-fill", 12, 102, 10_000_000)
+    buy("pre-timer", 13, 130, 10_000_000)
+    buy("timer-slot-tail", 13, 131, 10_000_000)
+    buy("early-exit-candidate", 14, 132, 10_000_000)
+    buy("timer-exit-fill", 15, 133, 10_000_000)
 
+    observed_times = {
+        (mint, "entry-decision"): 100.0,
+        (mint, "early-entry-candidate"): 100.3,
+        (mint, "entry-fill"): 100.6,
+        (mint, "pre-timer"): 130.0,
+        (mint, "timer-slot-tail"): 131.2,
+        (mint, "early-exit-candidate"): 131.4,
+        (mint, "timer-exit-fill"): 131.6,
+    }
     result = _replay_one(
         {"mint": mint, "entry_signature": "entry-decision",
          "exit_signature": "timer", "exit_timestamp": 131,
@@ -273,8 +284,12 @@ def test_timer_exit_uses_a_post_timer_later_slot_transaction():
         sol_usd=71.69, stake_usd=1.0, gas_usd=0.0285,
         max_formula_error=1e-4,
         fill_policy="next_later_slot",
+        observed_times=observed_times,
+        execution_delay_seconds=0.5,
     )
 
     assert result["status"] == "ok"
+    assert result["entry_fill_signature"] == "entry-fill"
     assert result["exit_fill_signature"] == "timer-exit-fill"
-    assert result["exit_slot"] == 13
+    assert result["entry_slot"] == 12
+    assert result["exit_slot"] == 15
