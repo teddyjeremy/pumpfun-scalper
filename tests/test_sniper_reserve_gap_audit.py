@@ -1,9 +1,10 @@
-from pumpbot.sniper_reserve_gap_audit import GAPS, audit_block
+from pumpbot.sniper_reserve_gap_audit import GAPS, _bonding_curve_address, audit_block
 
 
 def test_gap_audit_flags_mint_transactions_without_decoded_trade_events():
     case = GAPS[1]
     mint = case["mint"]
+    curve = _bonding_curve_address(mint)
     block = {
         "blockTime": 1795875989,
         "parentSlot": 474986379,
@@ -11,7 +12,7 @@ def test_gap_audit_flags_mint_transactions_without_decoded_trade_events():
             {
                 "transaction": {
                     "signatures": [case["previous_signature"]],
-                    "message": {"accountKeys": [mint]},
+                    "message": {"accountKeys": [mint, curve]},
                 },
                 "meta": {"logMessages": [], "err": None},
             },
@@ -37,6 +38,8 @@ def test_gap_audit_flags_mint_transactions_without_decoded_trade_events():
     assert result["previous_signature_confirmed_index"] == 0
     assert result["next_signature_confirmed_index"] == 2
     assert result["transactions_without_logs_near_gap"] == [1]
+    assert result["bonding_curve"] == curve
     assert len(result["target_mint_transactions_without_decoded_trade_event"]) == 3
+    assert all(row["account_key_mentions_bonding_curve"] for row in result["target_mint_transactions_without_decoded_trade_event"])
     assert result["canonical_path_continuous"] is False
     assert result["conclusion"] == "canonical_path_still_has_gap_or_boundary_signature_missing"
