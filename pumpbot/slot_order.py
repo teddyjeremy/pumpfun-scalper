@@ -283,12 +283,19 @@ def merge_block_ordered_rows(
     block_rows: list[dict],
     fetched_slots: set[int],
     target_mints: set[str],
+    *,
+    replace_pairs: set[tuple[str, int]] | None = None,
 ) -> list[dict]:
     """Replace targeted mint/slot rows with canonical block-decoded events."""
     merged: list[tuple[int, dict]] = []
     replaced = 0
     for original_index, row in enumerate(original_rows):
-        if row.get("mint") in target_mints and int(row.get("slot") or 0) in fetched_slots:
+        pair = (str(row.get("mint") or ""), int(row.get("slot") or 0))
+        should_replace = (
+            pair in replace_pairs if replace_pairs is not None
+            else row.get("mint") in target_mints and int(row.get("slot") or 0) in fetched_slots
+        )
+        if should_replace:
             replaced += 1
             continue
         merged.append((original_index, row))
@@ -314,10 +321,20 @@ def reconstruct_slot_order(
     *,
     delay_seconds: float = 0.05,
     fetcher: Callable = fetch_confirmed_block,
+    extra_targets_by_slot: dict[int, set[str]] | None = None,
 ) -> dict:
     tape_path = os.path.join(data_dir, "sniper_tape_sniper.jsonl")
     original_rows = read_jsonl(tape_path)
     candidate_slots, target_mints, scan = collect_candidate_slots(data_dir)
+    base_candidate_slots = set(candidate_slots)
+    extra_targets_by_slot = extra_targets_by_slot or {}
+    slot_targets_by_slot = {
+        int(slot): set(target_mints) for slot in base_candidate_slots
+    }
+    for slot, mints in extra_targets_by_slot.items():
+        slot_targets_by_slot.setdefault(int(slot), set()).update(mints)
+        target_mints.update(mints)
+    candidate_slots.update(slot_targets_by_slot)
     launches = {
         row["mint"]: row
         for row in read_jsonl(os.path.join(data_dir, "sniper_launches_sniper.jsonl"))
@@ -331,15 +348,24 @@ def reconstruct_slot_order(
     for slot in sorted(candidate_slots):
         try:
             block = fetcher(slot, api_key, delay_seconds=delay_seconds)
-            rows, summary = rows_from_block(block, slot, target_mints, launches)
+            rows, summary = rows_from_block(
+                block, slot, slot_targets_by_slot.get(slot, set()), launches
+            )
             fetched_slots.add(slot)
             block_rows.extend(rows)
             block_summaries[str(slot)] = summary
         except Exception as exc:
             fetch_errors[str(slot)] = f"{type(exc).__name__}: {exc}"
 
+    replace_pairs = {
+        (mint, slot)
+        for slot, mints in slot_targets_by_slot.items()
+        if slot in fetched_slots
+        for mint in mints
+    }
     ordered_rows = merge_block_ordered_rows(
-        original_rows, block_rows, fetched_slots, target_mints
+        original_rows, block_rows, fetched_slots, target_mints,
+        replace_pairs=replace_pairs,
     )
     os.makedirs(data_dir, exist_ok=True)
     ordered_path = os.path.join(data_dir, "sniper_tape_block_ordered_sniper.jsonl")
@@ -355,12 +381,22 @@ def reconstruct_slot_order(
         (row.get("mint"), row.get("signature"), int(row.get("slot") or 0))
         for row in block_rows
     }
+    raw_target_rows_replaced = sum(
+        1 for row in original_rows
+        if (str(row.get("mint") or ""), int(row.get("slot") or 0)) in replace_pairs
+    )
+    target_event_rows_recovered = max(0, len(block_rows) - raw_target_rows_replaced)
     report = {
         "model": "confirmed-block transaction ordering and targeted Pump trade-event backfill",
         "paper_only": True,
         "strategy_decisions_changed": False,
         "raw_tape_rows": len(original_rows),
         "ordered_tape_rows": len(ordered_rows),
+        "base_candidate_slots": sorted(base_candidate_slots),
+        "audit_extra_slots": sorted(set(slot_targets_by_slot) - base_candidate_slots),
+        "audit_extra_target_pairs": sum(
+            len(mints) for slot, mints in extra_targets_by_slot.items()
+        ),
         "candidate_slots": sorted(candidate_slots),
         "fetched_slots": sorted(fetched_slots),
         "failed_slots": fetch_errors,
@@ -368,10 +404,8 @@ def reconstruct_slot_order(
         "block_transactions": sum(x["block_transactions"] for x in block_summaries.values()),
         "decoded_target_trade_events": len(block_rows),
         "target_signatures_recovered": len(block_signatures - original_signatures),
-        "raw_target_rows_replaced": sum(
-            1 for row in original_rows
-            if row.get("mint") in target_mints and int(row.get("slot") or 0) in fetched_slots
-        ),
+        "raw_target_rows_replaced": raw_target_rows_replaced,
+        "target_event_rows_recovered": target_event_rows_recovered,
         "scan": scan,
         "block_summaries": block_summaries,
         "ordered_tape_file": os.path.basename(ordered_path),
@@ -379,7 +413,7 @@ def reconstruct_slot_order(
             "getBlock uses confirmed canonical blocks; processed websocket events that never landed in a confirmed block are excluded from targeted fetched slots.",
             "Only slots with reserve discontinuities inside the existing latency-lane trade windows are fetched; this is not a full historical backfill of every launch.",
             "A failed block fetch leaves that slot's original callback-order tape rows unchanged.",
-            "A transaction whose confirmed meta.logMessages are unavailable cannot be decoded by this report.",
+            "A transaction with neither recognized inner event-CPI payloads nor usable Program data logs cannot be decoded by this report.",
             "The replay remains a counterfactual fill model, not proof of transaction inclusion or an executable fill.",
         ],
     }
@@ -394,6 +428,7 @@ def reconstruct_slot_order(
         f"- Failed: {len(fetch_errors)}",
         f"- Target mints: {len(target_mints)}",
         f"- Decoded target trade events: {len(block_rows)}",
+        f"- Additional event rows recovered: {target_event_rows_recovered}",
         f"- Newly recovered target signatures: {len(block_signatures - original_signatures)}",
         f"- Ordered tape rows: {len(ordered_rows)}",
         "",
