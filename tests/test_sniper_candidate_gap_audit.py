@@ -127,6 +127,10 @@ def test_unparsed_target_transactions_exposes_success_and_failed_touches(monkeyp
                         f"Program {audit.PUMP_PROGRAM_ID} invoke [1]",
                         "Program log: Instruction: Buy",
                     ],
+                    "innerInstructions": [{
+                        "index": 0,
+                        "instructions": [{"programIdIndex": 2, "accounts": [], "data": ""}],
+                    }],
                     "err": None,
                 },
             },
@@ -151,6 +155,8 @@ def test_unparsed_target_transactions_exposes_success_and_failed_touches(monkeyp
     assert rows[0]["instruction_lines"] == ["Program log: Instruction: Buy"]
     assert rows[0]["pump_program_key_present"] is True
     assert rows[0]["pump_program_invoked_in_logs"] is True
+    assert rows[0]["pump_program_invoked_in_instructions"] is True
+    assert rows[0]["inner_program_ids"] == [audit.PUMP_PROGRAM_ID]
     assert rows[1]["successful_without_decoded_trade"] is False
     assert rows[1]["no_logs"] is True
 

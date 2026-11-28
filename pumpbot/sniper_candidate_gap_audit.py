@@ -266,6 +266,41 @@ def _unparsed_target_transactions(block: dict, mint: str) -> list[dict]:
         meta = transaction.get("meta") or {}
         logs = meta.get("logMessages") or []
         keys = _account_key_strings(transaction)
+        message = (tx.get("message") or {})
+        ordered_keys = []
+        for item in message.get("accountKeys") or []:
+            if isinstance(item, str):
+                ordered_keys.append(item)
+            elif isinstance(item, dict) and item.get("pubkey"):
+                ordered_keys.append(str(item["pubkey"]))
+        loaded = meta.get("loadedAddresses") or {}
+        ordered_keys.extend(str(value) for value in loaded.get("writable") or [])
+        ordered_keys.extend(str(value) for value in loaded.get("readonly") or [])
+
+        def resolve_program_id(instruction: dict) -> str | None:
+            if instruction.get("programId"):
+                return str(instruction["programId"])
+            index = instruction.get("programIdIndex")
+            if index is None:
+                return None
+            index = int(index)
+            return ordered_keys[index] if 0 <= index < len(ordered_keys) else None
+
+        top_level_program_ids = [
+            program_id for program_id in (
+                resolve_program_id(instruction)
+                for instruction in message.get("instructions") or []
+            ) if program_id
+        ]
+        inner_program_ids = [
+            program_id
+            for group in meta.get("innerInstructions") or []
+            for program_id in (
+                resolve_program_id(instruction)
+                for instruction in group.get("instructions") or []
+            )
+            if program_id
+        ]
         decoded = events_from_logs(logs)
         target_events = [
             event for _kind, event in decoded if event.get("mint") == mint
@@ -295,6 +330,12 @@ def _unparsed_target_transactions(block: dict, mint: str) -> list[dict]:
                 "pump_program_key_present": PUMP_PROGRAM_ID in keys,
                 "pump_program_invoked_in_logs": any(
                     PUMP_PROGRAM_ID in line for line in logs
+                ),
+                "top_level_program_ids": top_level_program_ids,
+                "inner_program_ids": inner_program_ids,
+                "pump_program_invoked_in_instructions": (
+                    PUMP_PROGRAM_ID in top_level_program_ids
+                    or PUMP_PROGRAM_ID in inner_program_ids
                 ),
                 "program_data_count": sum(
                     line.startswith("Program data: ") for line in logs
@@ -577,8 +618,12 @@ def main() -> None:
                         f"  - {provider} unparsed target-account tx#{tx['transaction_index']} "
                         f"{tx.get('signature')}: logs={tx['log_count']}, "
                         f"instructions={tx['instruction_lines']}, "
-                        f"Pump key/invoke={tx['pump_program_key_present']}/"
-                        f"{tx['pump_program_invoked_in_logs']}, "
+                        f"Pump key/log/instruction="
+                        f"{tx['pump_program_key_present']}/"
+                        f"{tx['pump_program_invoked_in_logs']}/"
+                        f"{tx['pump_program_invoked_in_instructions']}, "
+                        f"top-level programs={tx['top_level_program_ids']}, "
+                        f"inner programs={tx['inner_program_ids']}, "
                         f"program invokes={tx['program_invoke_lines']}, "
                         f"meta_error={tx['meta_error']}"
                     )
