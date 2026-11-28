@@ -153,9 +153,11 @@ def _liquidation(state: dict, tokens: int, event: dict, sol_usd: float) -> dict:
     }
 
 
-def _equity(wallet_cash: float, position: dict | None, sol_usd: float) -> float:
+def _equity(wallet_cash: float, position: dict | None, sol_usd: float) -> float | None:
     if position is None:
         return wallet_cash
+    if position.get("terminal_status"):
+        return None
     try:
         mark = _liquidation(
             position["curve_state"], position["tokens_raw"],
@@ -243,7 +245,8 @@ def simulate_dataset(
                 }
 
         # Process the currently open position only on its mint's transactions.
-        if position is not None and mint == position["mint"] and event["sequence"] > position["entry_sequence"]:
+        if (position is not None and not position.get("terminal_status")
+                and mint == position["mint"] and event["sequence"] > position["entry_sequence"]):
             try:
                 new_state, last_row, err = _validate_and_apply(
                     position["curve_state"], position["last_observed_event"],
@@ -257,8 +260,12 @@ def simulate_dataset(
                 position["last_mint_observed_at"] = now
             except ValueError as exc:
                 position["terminal_status"] = f"curve_path_invalid:{exc}"
-                position["last_mint_slot"] = event["slot"]
-                position["last_event"] = final_event
+                position["path_error"] = {
+                    "reason": str(exc), "sequence": event["sequence"],
+                    "slot": event["slot"], "signature": event["signature"],
+                    "observed_at": now,
+                }
+                # Keep the last valid event/curve state; the new reserve state is unknown.
                 new_state = None
 
             if position.get("terminal_status"):
@@ -465,12 +472,14 @@ def simulate_dataset(
                     }
 
         equity = _equity(cash, position, sol_usd)
-        peak_equity = max(peak_equity, equity)
-        max_dd = max(max_dd, _drawdown(peak_equity, equity))
+        if equity is not None:
+            peak_equity = max(peak_equity, equity)
+            max_dd = max(max_dd, _drawdown(peak_equity, equity))
+        drawdown = _drawdown(peak_equity, equity) if equity is not None else None
         equity_ledger.append({
             "sequence": event["sequence"], "observed_at": now,
             "cash_usd": cash, "equity_usd": equity,
-            "drawdown_usd": _drawdown(peak_equity, equity),
+            "drawdown_usd": drawdown,
             "open_mint": position["mint"] if position else None,
         })
 
@@ -501,7 +510,9 @@ def simulate_dataset(
             "entry_fill_sequence": position["entry_fill_sequence"],
             "status": status,
             "pending_exit_reason": pending_exit["reason"] if pending_exit else None,
-            "mark_to_executable_liquidation_usd": mark_value,
+            "last_valid_executable_liquidation_usd": mark_value,
+            "mark_valuation_status": "stale_last_valid_value_not_current" if position.get("terminal_status") else "last_observed_executable_value",
+            "path_error": position.get("path_error"),
             "cash_committed_usd": stake_usd,
             "no_forced_liquidation": True,
         }
@@ -530,7 +541,14 @@ def simulate_dataset(
         ),
         "max_drawdown_usd": round(max_dd, 6),
         "ending_cash_usd": round(cash, 6),
-        "ending_equity_usd": round(_equity(cash, position, sol_usd), 6),
+        "ending_equity_usd": (round(_equity(cash, position, sol_usd), 6)
+                              if _equity(cash, position, sol_usd) is not None else None),
+        "ending_equity_status": ("unavailable_due_to_invalid_curve_path"
+                                 if position is not None and position.get("terminal_status")
+                                 else "marked_to_last_executable_quote"),
+        "max_drawdown_status": ("through_last_valid_curve_state_only"
+                                if position is not None and position.get("terminal_status")
+                                else "full_observed_session"),
         "longest_loss_streak": _longest_loss_streak(pnls),
         "open_position_at_capture_end": open_position,
         "max_observed_formula_relative_error": max_path_error,
