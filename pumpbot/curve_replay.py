@@ -19,6 +19,9 @@ LANES = {
     "high_conviction_1sol_execution": "sniper_v2_trades_sniper.jsonl",
 }
 LANE_MIN_ENTRY_BUY_SOL = {"high_conviction_1sol_execution": 1.0}
+# The high-conviction lane has no built-in execution delay. Add a fixed 500ms
+# response delay after the observed execution/exit trigger, then require a later slot.
+LANE_EXECUTION_DELAY_SECONDS = {"high_conviction_1sol_execution": 0.5}
 MAX_FORMULA_REL_ERROR = 1e-4
 
 
@@ -176,21 +179,28 @@ def _fee_bps(event: dict) -> tuple[int, int]:
 
 def _first_later_slot_index(
     mint_tape: list[dict], after_index: int, slot: int,
-    *, not_before_timestamp: int | None = None,
+    *, not_before_epoch: float | None = None,
+    observed_times: dict | None = None,
+    mint: str | None = None,
 ) -> int | None:
     """Final event row of the first complete transaction in a later slot.
 
-    Optional timestamp gating is used for timer exits: a transaction in a later
-    slot that occurred before the timer fired cannot fill the timer-triggered sell.
+    A callback-time threshold can model reaction latency. The selected fill is
+    still after the complete later-slot transaction, never inside it.
     """
     index = after_index + 1
     while index < len(mint_tape):
         event = mint_tape[index]
+        signature = event.get("signature")
+        observed_at = (
+            (observed_times or {}).get((mint, signature))
+            if observed_times is not None else None
+        )
+        if observed_at is None:
+            observed_at = float(event.get("block_timestamp") or 0)
         if int(event.get("slot") or 0) > slot and (
-            not_before_timestamp is None
-            or int(event.get("block_timestamp") or 0) >= not_before_timestamp
+            not_before_epoch is None or float(observed_at) >= not_before_epoch
         ):
-            signature = event.get("signature")
             while (
                 index + 1 < len(mint_tape)
                 and mint_tape[index + 1].get("signature") == signature
@@ -204,7 +214,9 @@ def _first_later_slot_index(
 def _replay_one(trade: dict, mint_tape: list[dict], signature_indices: dict[str, int],
                 complete_slots: set[int], *, sol_usd: float, stake_usd: float,
                 gas_usd: float, max_formula_error: float,
-                launch: dict | None = None, fill_policy: str = "after_observed") -> dict:
+                launch: dict | None = None, fill_policy: str = "after_observed",
+                observed_times: dict | None = None,
+                execution_delay_seconds: float = 0.0) -> dict:
     mint = trade["mint"]
     entry_signature, exit_signature = trade.get("entry_signature"), trade.get("exit_signature")
     timer_exit = exit_signature == "timer"
@@ -244,14 +256,31 @@ def _replay_one(trade: dict, mint_tape: list[dict], signature_indices: dict[str,
     if fill_policy == "after_observed":
         entry_index, exit_index = entry_decision_index, exit_trigger_index
     elif fill_policy == "next_later_slot":
-        entry_index = _first_later_slot_index(mint_tape, entry_decision_index, entry_decision_slot)
+        entry_observed_at = (observed_times or {}).get(
+            (mint, entry_signature),
+            float(entry_decision_event.get("block_timestamp") or 0),
+        )
+        entry_index = _first_later_slot_index(
+            mint_tape, entry_decision_index, entry_decision_slot,
+            not_before_epoch=float(entry_observed_at) + execution_delay_seconds,
+            observed_times=observed_times, mint=mint,
+        )
         if entry_index is None:
             return {"status": "no_later_slot_entry_fill"}
         if entry_index >= exit_trigger_index:
             return {"status": "exit_trigger_before_entry_fill"}
+        if timer_exit:
+            exit_not_before = float(timer_timestamp) + execution_delay_seconds
+        else:
+            exit_observed_at = (observed_times or {}).get(
+                (mint, exit_signature),
+                float(exit_trigger_event.get("block_timestamp") or 0),
+            )
+            exit_not_before = float(exit_observed_at) + execution_delay_seconds
         exit_index = _first_later_slot_index(
             mint_tape, exit_trigger_index, exit_trigger_slot,
-            not_before_timestamp=timer_timestamp,
+            not_before_epoch=exit_not_before,
+            observed_times=observed_times, mint=mint,
         )
         if exit_index is None:
             return {"status": "no_later_slot_exit_fill"}
@@ -340,6 +369,7 @@ def _replay_one(trade: dict, mint_tape: list[dict], signature_indices: dict[str,
         "entry_signature": entry_signature,
         "exit_signature": exit_signature,
         "fill_policy": fill_policy,
+        "execution_delay_seconds": execution_delay_seconds if fill_policy == "next_later_slot" else 0.0,
         "entry_fill_signature": entry_event.get("signature"),
         "exit_fill_signature": exit_event.get("signature"),
         "entry_fill_event_index": entry_index,
@@ -409,6 +439,11 @@ def build_report(data_dir: str, out_dir: str, *, sol_usd: float,
     if sol_usd <= 0 or stake_usd <= 0 or gas_usd < 0:
         raise ValueError("SOL/USD and stake must be positive; gas cannot be negative")
     tape = read_jsonl(os.path.join(data_dir, tape_filename))
+    observed_times = {
+        (row.get("mint"), row.get("signature")): float(row["observed_at_epoch"])
+        for row in read_jsonl(os.path.join(data_dir, "sniper_transactions_sniper.jsonl"))
+        if row.get("mint") and row.get("signature") and row.get("observed_at_epoch") is not None
+    }
     launches = {
         row["mint"]: row for row in read_jsonl(os.path.join(data_dir, "sniper_launches_sniper.jsonl"))
         if row.get("mint")
@@ -461,7 +496,8 @@ def build_report(data_dir: str, out_dir: str, *, sol_usd: float,
                     trade, by_mint[mint], signatures[mint], complete_by_mint[mint],
                     sol_usd=sol_usd, stake_usd=stake_usd, gas_usd=gas_usd,
                     max_formula_error=max_formula_error, launch=launches.get(mint),
-                    fill_policy=fill_policy,
+                    fill_policy=fill_policy, observed_times=observed_times,
+                    execution_delay_seconds=LANE_EXECUTION_DELAY_SECONDS.get(lane_name, 0.0),
                 )
                 if replay["status"] == "ok":
                     replayed.append(replay)
@@ -480,7 +516,7 @@ def build_report(data_dir: str, out_dir: str, *, sol_usd: float,
         "max_formula_relative_error": max_formula_error,
         "fill_policy_definitions": {
             "after_observed": "Optimistic lower bound: hypothetical buy/sell immediately after the selected entry/exit observation transaction.",
-            "next_later_slot": "Conservative sensitivity: wait through the decision slot and all same-slot transactions, then fill after the first observed transaction in a later slot; repeat after the exit trigger.",
+            "next_later_slot": "Conservative sensitivity: wait for the lane-specific reaction delay, then fill after the first complete transaction in a strictly later slot; repeat after the exit trigger.",
         },
         "lane_filter_counts": lane_filter_counts,
         "lanes": lane_results,
@@ -490,6 +526,7 @@ def build_report(data_dir: str, out_dir: str, *, sol_usd: float,
         "method": [
             "Use each lane's already-recorded entry and exit signatures; do not change signal or exit decisions.",
             "The high_conviction_1sol_execution lane is the existing V2 three-transaction sequence, filtered at >=1 SOL gross buys in the execution transaction; its exit rules remain the existing +20% TP, -12% SL, and 30-second time cap.",
+            "For this new candidate only, the next-later-slot model waits 500ms after the observed execution/exit trigger callback before selecting a later-slot transaction. Existing latency lanes do not receive a second delay.",
             "Timer exits use the last observed transaction at or before the timer deadline as the trigger and require a transaction in a later slot at or after the timer timestamp for next-later-slot liquidation.",
             "Report both an optimistic fill immediately after each selected observation and a next-later-slot sensitivity that waits through same-slot transactions before entry and exit.",
             "Buy size is stake_usd converted to SOL using the supplied SOL/USD reference price.",
