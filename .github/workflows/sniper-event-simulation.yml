@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "pumpbot/sniper_event_sim.py"
+      - "pumpbot/sniper_reserve_gap_audit.py"
       - "scripts/sniper_event_driven_executable_sim.py"
       - "scripts/sniper_slot_order_reconstruction.py"
       - "tests/test_sniper_event_sim.py"
