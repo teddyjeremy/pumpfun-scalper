@@ -202,6 +202,10 @@ def events_from_transaction(transaction: dict) -> list[tuple[str, dict]]:
     tx = transaction.get("transaction") or {}
     message = tx.get("message") or {}
     meta = transaction.get("meta") or {}
+    # Solana transactions are atomic. Events emitted before a later failure
+    # describe rolled-back state and must never enter the confirmed trade tape.
+    if meta.get("err") is not None:
+        return []
     account_keys = []
     for item in message.get("accountKeys") or []:
         if isinstance(item, str):
