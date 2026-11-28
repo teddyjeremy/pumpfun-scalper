@@ -45,6 +45,10 @@ def _account_key_strings(transaction: dict) -> set[str]:
             keys.add(item)
         elif isinstance(item, dict) and item.get("pubkey"):
             keys.add(str(item["pubkey"]))
+    meta = transaction.get("meta") or {}
+    loaded = meta.get("loadedAddresses") or {}
+    for group in ("writable", "readonly"):
+        keys.update(str(value) for value in loaded.get(group) or [])
     return keys
 
 
