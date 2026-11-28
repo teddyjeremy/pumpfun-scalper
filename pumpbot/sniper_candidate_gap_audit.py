@@ -15,11 +15,15 @@ import urllib.error
 from collections import defaultdict
 
 from pumpbot.curve_replay import read_jsonl, validate_observed_transition
+from pumpbot.events import events_from_logs
 from pumpbot.slot_order import fetch_confirmed_block, rows_from_block
 from pumpbot.sniper_reserve_gap_audit import (
+    _account_key_strings,
     _block_fingerprints,
+    _bonding_curve_address,
     _public_rpc_block,
 )
+
 
 EVENT_KEYS = (
     "signature", "block_transaction_index", "block_event_index", "side",
@@ -144,6 +148,49 @@ def _event_key(row: dict) -> tuple:
     return tuple(row.get(key) for key in EVENT_KEYS)
 
 
+def _unparsed_target_transactions(block: dict, mint: str) -> list[dict]:
+    """Expose transactions touching the mint/curve but lacking a decoded trade event."""
+    curve = _bonding_curve_address(mint)
+    diagnostics = []
+    for index, transaction in enumerate(block.get("transactions") or []):
+        tx = transaction.get("transaction") or {}
+        signatures = tx.get("signatures") or []
+        signature = signatures[0] if signatures else None
+        meta = transaction.get("meta") or {}
+        logs = meta.get("logMessages") or []
+        keys = _account_key_strings(transaction)
+        decoded = events_from_logs(logs)
+        target_events = [
+            event for _kind, event in decoded if event.get("mint") == mint
+        ]
+        mentions_mint = mint in keys or any(mint in line for line in logs)
+        mentions_curve = curve in keys
+        if (mentions_mint or mentions_curve) and not target_events:
+            diagnostics.append({
+                "transaction_index": index,
+                "signature": signature,
+                "account_key_mentions_mint": mint in keys,
+                "account_key_mentions_bonding_curve": mentions_curve,
+                "log_mentions_mint": any(mint in line for line in logs),
+                "log_count": len(logs),
+                "no_logs": not bool(logs),
+                "instruction_lines": [
+                    line for line in logs
+                    if line.startswith("Program log: Instruction:")
+                ],
+                "program_data_count": sum(
+                    line.startswith("Program data: ") for line in logs
+                ),
+                "program_data_prefixes": [
+                    line[:140] for line in logs
+                    if line.startswith("Program data: ")
+                ][:10],
+                "meta_error": meta.get("err"),
+                "successful_without_decoded_trade": meta.get("err") is None,
+            })
+    return diagnostics
+
+
 def _public_rpc_block_with_fallback(slot: int, endpoints: list[str],
                                     retries_per_endpoint: int = 3) -> tuple[dict, str]:
     """Fetch a confirmed block from an independent public RPC with bounded retries."""
@@ -246,10 +293,14 @@ def audit_candidate_case(case: dict, api_key: str, public_rpcs: list[str],
         launches = {mint: {"symbol": case.get("symbol") or mint[:8]}}
         h_rows, _ = rows_from_block(helius_block, slot, {mint}, launches)
         p_rows, _ = rows_from_block(public_block, slot, {mint}, launches)
+        h_unparsed = _unparsed_target_transactions(helius_block, mint)
+        p_unparsed = _unparsed_target_transactions(public_block, mint)
         helius_rows.extend(h_rows)
         public_rows.extend(p_rows)
         h_fp = _block_fingerprints(helius_block, {"mint": mint, "slot": slot})
         p_fp = _block_fingerprints(public_block, {"mint": mint, "slot": slot})
+        h_unparsed_signatures = {row.get("signature") for row in h_unparsed}
+        p_unparsed_signatures = {row.get("signature") for row in p_unparsed}
         slot_results.append({
             "slot": slot,
             "public_rpc_endpoint": public_endpoint,
@@ -261,6 +312,17 @@ def audit_candidate_case(case: dict, api_key: str, public_rpcs: list[str],
             "helius_target_event_count": len(h_rows),
             "public_target_event_count": len(p_rows),
             "same_target_events": [_event_key(x) for x in h_rows] == [_event_key(x) for x in p_rows],
+            "helius_unparsed_target_transactions": h_unparsed,
+            "public_unparsed_target_transactions": p_unparsed,
+            "same_unparsed_target_transaction_signatures": (
+                h_unparsed_signatures == p_unparsed_signatures
+            ),
+            "helius_successful_unparsed_count": sum(
+                row["successful_without_decoded_trade"] for row in h_unparsed
+            ),
+            "public_successful_unparsed_count": sum(
+                row["successful_without_decoded_trade"] for row in p_unparsed
+            ),
             "helius_events": h_rows,
             "public_events": p_rows,
         })
@@ -386,8 +448,17 @@ def main() -> None:
                 f"- Slot {slot['slot']}: transaction order matches={slot['same_transaction_order']}; "
                 f"target events match={slot['same_target_events']}; "
                 f"Helius/public target events={slot['helius_target_event_count']}/{slot['public_target_event_count']}; "
-                f"public endpoint={slot['public_rpc_endpoint']}"
+                f"public endpoint={slot['public_rpc_endpoint']}; "
+                f"successful unparsed mint/curve txs Helius/Public="
+                f"{slot['helius_successful_unparsed_count']}/{slot['public_successful_unparsed_count']}"
             )
+            for provider in ("helius", "public"):
+                for tx in slot[f"{provider}_unparsed_target_transactions"]:
+                    lines.append(
+                        f"  - {provider} unparsed target-account tx#{tx['transaction_index']} "
+                        f"{tx.get('signature')}: logs={tx['log_count']}, "
+                        f"instructions={tx['instruction_lines']}, meta_error={tx['meta_error']}"
+                    )
         for event in row.get("events_only_in_public_rpc", []):
             lines.append(
                 f"- Public-only event: slot {event.get('slot')} tx#{event.get('block_transaction_index')} "
