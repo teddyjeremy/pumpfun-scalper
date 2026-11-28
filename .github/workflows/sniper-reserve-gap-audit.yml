@@ -1,0 +1,61 @@
+name: Sniper unresolved reserve-gap audit
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/sniper-reserve-gap-audit.yml"
+      - "pumpbot/sniper_reserve_gap_audit.py"
+      - "pumpbot/sniper_event_sim.py"
+      - "tests/test_sniper_reserve_gap_audit.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sniper-reserve-gap-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - name: Checkout merged research code
+        uses: actions/checkout@v4
+
+      - name: Validate Helius secret
+        shell: bash
+        run: |
+          if [ -z "$HELIUS_API_KEY" ]; then
+            echo "::error::HELIUS_API_KEY is required for the read-only confirmed-block audit."
+            exit 1
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies and run tests
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pytest -q
+          python -m compileall -q pumpbot scripts
+
+      - name: Fetch and audit only the two unresolved confirmed slots
+        run: python -m pumpbot.sniper_reserve_gap_audit --out ./report
+
+      - name: Upload reserve-gap audit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sniper-unresolved-reserve-gap-audit
+          path: report/
+          if-no-files-found: warn
+          retention-days: 30

@@ -1,0 +1,42 @@
+from pumpbot.sniper_reserve_gap_audit import GAPS, audit_block
+
+
+def test_gap_audit_flags_mint_transactions_without_decoded_trade_events():
+    case = GAPS[1]
+    mint = case["mint"]
+    block = {
+        "blockTime": 1795875989,
+        "parentSlot": 474986379,
+        "transactions": [
+            {
+                "transaction": {
+                    "signatures": [case["previous_signature"]],
+                    "message": {"accountKeys": [mint]},
+                },
+                "meta": {"logMessages": [], "err": None},
+            },
+            {
+                "transaction": {
+                    "signatures": ["intervening-signature"],
+                    "message": {"accountKeys": [mint]},
+                },
+                "meta": {"logMessages": [], "err": None},
+            },
+            {
+                "transaction": {
+                    "signatures": [case["next_signature"]],
+                    "message": {"accountKeys": [mint]},
+                },
+                "meta": {"logMessages": [], "err": None},
+            },
+        ],
+    }
+
+    result = audit_block(block, case)
+    assert result["both_boundary_signatures_confirmed"] is True
+    assert result["previous_signature_confirmed_index"] == 0
+    assert result["next_signature_confirmed_index"] == 2
+    assert result["transactions_without_logs_near_gap"] == [1]
+    assert len(result["target_mint_transactions_without_decoded_trade_event"]) == 3
+    assert result["canonical_path_continuous"] is False
+    assert result["conclusion"] == "canonical_path_still_has_gap_or_boundary_signature_missing"

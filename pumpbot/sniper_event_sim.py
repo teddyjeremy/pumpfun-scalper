@@ -91,6 +91,17 @@ def _load_dataset(data_dir: str) -> tuple[list[dict], dict, dict, dict]:
         })
 
     timeline.sort(key=lambda x: (x["sequence"], x["slot"], x["mint"], x["signature"]))
+    for previous, current in zip(timeline, timeline[1:]):
+        if current["observed_at"] < previous["observed_at"]:
+            raise ValueError(
+                "observed_at_epoch regresses against observation_sequence: "
+                f"{previous['sequence']} -> {current['sequence']}"
+            )
+        if current["slot"] < previous["slot"]:
+            raise ValueError(
+                "slot regresses against observation_sequence: "
+                f"{previous['sequence']} -> {current['sequence']}"
+            )
     seq_counts = Counter(x["sequence"] for x in timeline)
     duplicates = [seq for seq, count in seq_counts.items() if count > 1]
     if duplicates:
@@ -165,7 +176,9 @@ def _equity(wallet_cash: float, position: dict | None, sol_usd: float) -> float 
         )["proceeds_usd"]
         return wallet_cash + mark
     except (ValueError, ZeroDivisionError):
-        return wallet_cash
+        # An invalid liquidation quote is not equivalent to zero inventory.
+        # Returning cash alone would silently erase the value of the open position.
+        return None
 
 
 def _drawdown(peak: float, equity: float) -> float:
@@ -472,6 +485,15 @@ def simulate_dataset(
                     }
 
         equity = _equity(cash, position, sol_usd)
+        if equity is None and position is not None and not position.get("terminal_status"):
+            position["terminal_status"] = "executable_mark_invalid"
+            position["path_error"] = {
+                "reason": "executable_mark_invalid",
+                "sequence": event["sequence"],
+                "slot": event["slot"],
+                "signature": event["signature"],
+                "observed_at": now,
+            }
         if equity is not None:
             peak_equity = max(peak_equity, equity)
             max_dd = max(max_dd, _drawdown(peak_equity, equity))
@@ -610,7 +632,7 @@ def build_event_simulation(data_dirs: dict[str, str], out_dir: str, **kwargs) ->
         "pooled_sessions": combined,
         "method": [
             "Use the existing V2 three-transaction candidate records and fixed >=1 SOL execution-transaction buy-volume gate; no signal threshold retuning.",
-            "Merge candidate-mint transaction streams using recorded global observation_sequence and observed_at_epoch, not guessed timestamp ordering.",
+            "Merge candidate-mint transaction streams using recorded global observation_sequence and observed_at_epoch, not guessed timestamp ordering; reject timestamp or slot regressions against the sequence.",
             "Wait the configured response delay, then require a complete transaction in a strictly later slot for entry and exit; cancel an unfilled entry after the configured order timeout.",
             "Buy after the final event of the eligible entry transaction using exact integer Pump curve quotes and observed entry fee rates.",
             "After entry, replay every complete transaction on that mint against counterfactual reserves; quote executable full-position liquidation after each transaction.",
