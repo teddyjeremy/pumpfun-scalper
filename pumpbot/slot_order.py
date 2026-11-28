@@ -282,13 +282,19 @@ def merge_block_ordered_rows(
     block_rows: list[dict],
     fetched_slots: set[int],
     target_mints: set[str],
+    *,
+    replace_pairs: set[tuple[str, int]] | None = None,
 ) -> list[dict]:
     """Replace targeted mint/slot rows with canonical block-decoded events."""
     merged: list[tuple[int, dict]] = []
-    replaced = 0
     for original_index, row in enumerate(original_rows):
-        if row.get("mint") in target_mints and int(row.get("slot") or 0) in fetched_slots:
-            replaced += 1
+        pair = (row.get("mint"), int(row.get("slot") or 0))
+        should_replace = (
+            pair in replace_pairs
+            if replace_pairs is not None
+            else pair[0] in target_mints and pair[1] in fetched_slots
+        )
+        if should_replace:
             continue
         merged.append((original_index, row))
 
@@ -313,10 +319,25 @@ def reconstruct_slot_order(
     *,
     delay_seconds: float = 0.05,
     fetcher: Callable = fetch_confirmed_block,
+    extra_targets_by_slot: dict[int, set[str]] | None = None,
 ) -> dict:
     tape_path = os.path.join(data_dir, "sniper_tape_sniper.jsonl")
     original_rows = read_jsonl(tape_path)
     candidate_slots, target_mints, scan = collect_candidate_slots(data_dir)
+    base_candidate_slots = set(candidate_slots)
+    extra_targets_by_slot = {
+        int(slot): set(mints)
+        for slot, mints in (extra_targets_by_slot or {}).items()
+    }
+    slot_targets_by_slot = {
+        slot: set(target_mints) for slot in base_candidate_slots
+    }
+    for slot, mints in extra_targets_by_slot.items():
+        slot_targets_by_slot.setdefault(slot, set()).update(mints)
+    candidate_slots.update(extra_targets_by_slot)
+    all_target_mints = set(target_mints)
+    for mints in extra_targets_by_slot.values():
+        all_target_mints.update(mints)
     launches = {
         row["mint"]: row
         for row in read_jsonl(os.path.join(data_dir, "sniper_launches_sniper.jsonl"))
@@ -330,15 +351,22 @@ def reconstruct_slot_order(
     for slot in sorted(candidate_slots):
         try:
             block = fetcher(slot, api_key, delay_seconds=delay_seconds)
-            rows, summary = rows_from_block(block, slot, target_mints, launches)
+            slot_target_mints = slot_targets_by_slot.get(slot, set())
+            rows, summary = rows_from_block(block, slot, slot_target_mints, launches)
             fetched_slots.add(slot)
             block_rows.extend(rows)
             block_summaries[str(slot)] = summary
         except Exception as exc:
             fetch_errors[str(slot)] = f"{type(exc).__name__}: {exc}"
 
+    replace_pairs = {
+        (mint, slot)
+        for slot in fetched_slots
+        for mint in slot_targets_by_slot.get(slot, set())
+    }
     ordered_rows = merge_block_ordered_rows(
-        original_rows, block_rows, fetched_slots, target_mints
+        original_rows, block_rows, fetched_slots, all_target_mints,
+        replace_pairs=replace_pairs,
     )
     os.makedirs(data_dir, exist_ok=True)
     ordered_path = os.path.join(data_dir, "sniper_tape_block_ordered_sniper.jsonl")
@@ -361,15 +389,18 @@ def reconstruct_slot_order(
         "raw_tape_rows": len(original_rows),
         "ordered_tape_rows": len(ordered_rows),
         "candidate_slots": sorted(candidate_slots),
+        "base_candidate_slots": sorted(base_candidate_slots),
+        "audit_extra_slots": sorted(set(extra_targets_by_slot) - base_candidate_slots),
+        "audit_extra_target_pairs": sum(len(mints) for mints in extra_targets_by_slot.values()),
         "fetched_slots": sorted(fetched_slots),
         "failed_slots": fetch_errors,
-        "target_mints": len(target_mints),
+        "target_mints": len(all_target_mints),
         "block_transactions": sum(x["block_transactions"] for x in block_summaries.values()),
         "decoded_target_trade_events": len(block_rows),
         "target_signatures_recovered": len(block_signatures - original_signatures),
         "raw_target_rows_replaced": sum(
             1 for row in original_rows
-            if row.get("mint") in target_mints and int(row.get("slot") or 0) in fetched_slots
+            if (row.get("mint"), int(row.get("slot") or 0)) in replace_pairs
         ),
         "scan": scan,
         "block_summaries": block_summaries,
@@ -389,9 +420,11 @@ def reconstruct_slot_order(
         "# Sniper canonical slot-order reconstruction",
         "",
         f"- Candidate slots: {len(candidate_slots)}",
+        f"- Base candidate slots: {len(base_candidate_slots)}",
+        f"- Additional audit slots: {len(set(extra_targets_by_slot) - base_candidate_slots)}",
         f"- Successfully fetched: {len(fetched_slots)}",
         f"- Failed: {len(fetch_errors)}",
-        f"- Target mints: {len(target_mints)}",
+        f"- Target mints: {len(all_target_mints)}",
         f"- Decoded target trade events: {len(block_rows)}",
         f"- Newly recovered target signatures: {len(block_signatures - original_signatures)}",
         f"- Ordered tape rows: {len(ordered_rows)}",
