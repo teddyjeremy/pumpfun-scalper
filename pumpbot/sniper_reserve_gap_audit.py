@@ -5,8 +5,10 @@ This is a read-only Helius getBlock audit. It never submits transactions.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import urllib.request
 
 from pumpbot.curve_replay import validate_observed_transition
 from pumpbot.events import events_from_logs
@@ -60,6 +62,65 @@ def _account_key_strings(transaction: dict) -> set[str]:
     for group in ("writable", "readonly"):
         keys.update(str(value) for value in loaded.get(group) or [])
     return keys
+
+
+def _public_rpc_block(slot: int, endpoint: str, timeout: int = 30) -> dict:
+    payload = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "getBlock",
+        "params": [
+            int(slot),
+            {
+                "commitment": "confirmed",
+                "encoding": "json",
+                "transactionDetails": "full",
+                "rewards": False,
+                "maxSupportedTransactionVersion": 0,
+            },
+        ],
+    }
+    request = urllib.request.Request(
+        endpoint,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        body = json.loads(response.read().decode("utf-8"))
+    if body.get("error"):
+        raise RuntimeError(f"public RPC getBlock error: {body['error']}")
+    if not isinstance(body.get("result"), dict):
+        raise RuntimeError("public RPC returned no confirmed block result")
+    return body["result"]
+
+
+def _block_fingerprints(block: dict, case: dict) -> dict:
+    signatures = []
+    for transaction in block.get("transactions") or []:
+        sigs = ((transaction.get("transaction") or {}).get("signatures") or [])
+        signatures.append(sigs[0] if sigs else "")
+    rows, _ = rows_from_block(block, int(case["slot"]), {case["mint"]}, {})
+    events = [
+        {
+            key: row.get(key) for key in (
+                "signature", "block_transaction_index", "block_event_index",
+                "side", "sol_amount_raw", "token_amount_raw",
+                "virtual_sol_reserves_raw", "virtual_token_reserves_raw",
+            )
+        }
+        for row in rows
+    ]
+    return {
+        "transaction_count": len(signatures),
+        "signature_order_sha256": hashlib.sha256(
+            "\\n".join(signatures).encode("utf-8")
+        ).hexdigest(),
+        "target_event_count": len(events),
+        "target_event_sha256": hashlib.sha256(
+            json.dumps(events, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest(),
+    }
 
 
 def audit_block(block: dict, case: dict) -> dict:
@@ -156,9 +217,11 @@ def audit_block(block: dict, case: dict) -> dict:
             "relative_error": check.get("relative_error"),
         })
 
+    fingerprints = _block_fingerprints(block, case)
     return {
         "run": case["run"],
         "symbol": case["symbol"],
+        "block_fingerprints": fingerprints,
         "mint": mint,
         "bonding_curve": curve_address,
         "slot": slot,
@@ -213,13 +276,42 @@ def main() -> None:
     if not api_key:
         raise SystemExit("HELIUS_API_KEY is required for confirmed-block gap audit")
 
+    public_rpc = os.environ.get(
+        "SOLANA_PUBLIC_RPC_URL", "https://api.mainnet-beta.solana.com"
+    )
     results = []
     for case in GAPS:
         try:
             block = fetch_confirmed_block(
                 int(case["slot"]), api_key, delay_seconds=max(0.0, args.delay)
             )
-            results.append(audit_block(block, case))
+            result = audit_block(block, case)
+            try:
+                independent_block = _public_rpc_block(int(case["slot"]), public_rpc)
+                independent_audit = audit_block(independent_block, case)
+                result["independent_public_rpc"] = {
+                    "endpoint_host": public_rpc.split("/")[2] if "://" in public_rpc else "configured",
+                    "block_fingerprints": independent_audit["block_fingerprints"],
+                    "same_transaction_order": (
+                        result["block_fingerprints"]["signature_order_sha256"]
+                        == independent_audit["block_fingerprints"]["signature_order_sha256"]
+                    ),
+                    "same_target_events": (
+                        result["block_fingerprints"]["target_event_sha256"]
+                        == independent_audit["block_fingerprints"]["target_event_sha256"]
+                    ),
+                    "same_target_event_count": (
+                        result["block_fingerprints"]["target_event_count"]
+                        == independent_audit["block_fingerprints"]["target_event_count"]
+                    ),
+                    "canonical_path_continuous": independent_audit["canonical_path_continuous"],
+                    "conclusion": independent_audit["conclusion"],
+                }
+            except Exception as public_exc:
+                result["independent_public_rpc"] = {
+                    "audit_error": f"{type(public_exc).__name__}: {public_exc}"
+                }
+            results.append(result)
         except Exception as exc:
             results.append({
                 "run": case["run"], "symbol": case["symbol"],
@@ -250,6 +342,16 @@ def main() -> None:
         )
     for result in results:
         lines += ["", f"## {result['run']} — {result['symbol']}", ""]
+        independent = result.get("independent_public_rpc") or {}
+        if independent.get("audit_error"):
+            lines.append(f"- Independent public RPC comparison unavailable: {independent['audit_error']}")
+        elif independent:
+            lines += [
+                f"- Independent public RPC transaction order matches: {independent['same_transaction_order']}",
+                f"- Independent public RPC target trade events match: {independent['same_target_events']}",
+                f"- Independent public RPC target event count matches: {independent['same_target_event_count']}",
+                f"- Independent public RPC path continuous: {independent['canonical_path_continuous']}",
+            ]
         if result.get("audit_error"):
             lines.append(f"- Audit error: {result['audit_error']}")
             continue
