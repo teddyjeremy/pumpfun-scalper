@@ -155,3 +155,31 @@ def test_events_from_transaction_prefers_complete_pump_event_cpi_over_logs():
     assert [event["virtual_sol_reserves"] for _kind, event in events] == [
         40 * 10 ** 9, 40_100_000_000,
     ]
+
+
+
+def test_events_from_transaction_ignores_rolled_back_failed_transactions():
+    raw_event = _trade_event()
+    transaction = {
+        "transaction": {
+            "message": {
+                "accountKeys": [{"pubkey": PUMP_PROGRAM_ID}],
+                "instructions": [],
+            }
+        },
+        "meta": {
+            "err": {"InstructionError": [1, "Custom"]},
+            "innerInstructions": [{
+                "index": 0,
+                "instructions": [{
+                    "programIdIndex": 0,
+                    "data": base58.b58encode(ANCHOR_EVENT_IX_TAG + raw_event).decode(),
+                }],
+            }],
+            "logMessages": [
+                "Program data: " + base64.b64encode(raw_event).decode()
+            ],
+        },
+    }
+
+    assert events_from_transaction(transaction) == []
