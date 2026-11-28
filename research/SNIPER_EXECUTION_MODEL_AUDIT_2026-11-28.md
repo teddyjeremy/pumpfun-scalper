@@ -69,7 +69,7 @@ These are not measured wallet submission or transaction-inclusion latencies. The
 - Next captured transaction: observation sequence `45176`, signature `FRxAcnQzNbEMVNoZBtBFVT2n1sJa7Ef7vSq4vZFXwGQPTEQgY9h6TtujqHdwFsSUVtkquYrHwqcNsMF8hgVifWK`
 - Previous transaction final virtual reserves: 36,867,474,293 lamports / 873,127,346,687,574 token raw.
 - Next transaction first virtual reserves: 30,939,151,379 lamports / 1,040,429,312,929,744 token raw.
-- Unexplained pre-transaction change: 5,928,322,914 lamports of virtual SOL reserve and 167,302,221,242,170 token raw.
+- Unexplained pre-transaction change: 5,928,322,914 lamports of virtual SOL reserve and 167,301,966,242,170 token raw.
 
 The original callback tape has no block transaction indices for this slot. The previous canonical slot-order workflow did not fetch this slot: its scope was reserve-discontinuous windows from previously closed latency-lane trades, and it did not include this later event-driven open-position path. The FROG gap therefore still needs a targeted confirmed-block fetch.
 
@@ -82,7 +82,7 @@ The original callback tape has no block transaction indices for this slot. The p
 - Canonical block transaction indices: 139 and 142.
 - Previous transaction final virtual reserves: 36,072,880,368 lamports / 892,360,124,456,237 token raw.
 - Next transaction first virtual reserves: 30,820,878,527 lamports / 1,044,421,884,023,069 token raw.
-- Unexplained pre-transaction change: 5,252,001,841 lamports of virtual SOL reserve and 152,061,759,526,832 token raw.
+- Unexplained pre-transaction change: 5,252,001,841 lamports of virtual SOL reserve and 152,061,759,566,832 token raw.
 
 The prior reprocessing did fetch this confirmed slot. It decoded 13 target-mint Pump trade events across the selected mints in the block; the LEANSOL boundary events remain at transaction indices 139 and 142 in the reprocessed tape. The block contained 208 transactions overall, 10 without log messages, and no newly recovered target signatures. The previous report did not retain the per-index evidence needed to determine whether indices 140/141 touched this mint or had undecodable/missing logs. This audit adds that targeted detail rather than assuming the missing reserve change is a trade.
 
