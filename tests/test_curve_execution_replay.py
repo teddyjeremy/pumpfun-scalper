@@ -232,3 +232,64 @@ def test_later_slot_fills_use_final_event_of_each_transaction():
     assert result["exit_fill_signature"] == "exit-fill"
     assert result["entry_fill_event_index"] == entry_fill_final_index
     assert result["exit_fill_event_index"] == exit_fill_final_index
+
+
+def test_timer_exit_uses_a_post_timer_later_slot_transaction():
+    from pumpbot.curve_replay import _replay_one
+
+    mint = "TimerLaterSlotMint"
+    vq, vt = 30_000_000_000, 1_000_000_000_000_000
+    real = 700_000_000_000_000
+    tape = []
+
+    def buy(signature, slot, timestamp, quote):
+        nonlocal vq, vt, real
+        tokens = (quote - 1) * vt // (vq + quote - 1)
+        vq += quote
+        vt -= tokens
+        real -= tokens
+        tape.append({
+            "mint": mint, "signature": signature, "slot": slot,
+            "block_timestamp": timestamp, "side": "buy",
+            "sol_amount_raw": quote, "token_amount_raw": tokens,
+            "virtual_sol_reserves_raw": vq, "virtual_token_reserves_raw": vt,
+            "real_token_reserves_raw": real, "fee_bps": 95,
+            "creator_fee_bps": 30, "cashback_bps": 0, "cashback": 0,
+        })
+
+    buy("entry-decision", 10, 100, 20_000_000)
+    buy("early-entry-candidate", 11, 101, 10_000_000)
+    buy("entry-fill", 12, 102, 10_000_000)
+    buy("pre-timer", 13, 130, 10_000_000)
+    buy("timer-slot-tail", 13, 131, 10_000_000)
+    buy("early-exit-candidate", 14, 132, 10_000_000)
+    buy("timer-exit-fill", 15, 133, 10_000_000)
+
+    observed_times = {
+        (mint, "entry-decision"): 100.0,
+        (mint, "early-entry-candidate"): 100.3,
+        (mint, "entry-fill"): 100.6,
+        (mint, "pre-timer"): 130.0,
+        (mint, "timer-slot-tail"): 131.2,
+        (mint, "early-exit-candidate"): 131.4,
+        (mint, "timer-exit-fill"): 131.6,
+    }
+    result = _replay_one(
+        {"mint": mint, "entry_signature": "entry-decision",
+         "exit_signature": "timer", "exit_timestamp": 131,
+         "net_pnl_usd": -0.1, "market_move_at_exit": 0.02},
+        tape,
+        {"entry-decision": 0},
+        set(),
+        sol_usd=71.69, stake_usd=1.0, gas_usd=0.0285,
+        max_formula_error=1e-4,
+        fill_policy="next_later_slot",
+        observed_times=observed_times,
+        execution_delay_seconds=0.5,
+    )
+
+    assert result["status"] == "ok"
+    assert result["entry_fill_signature"] == "entry-fill"
+    assert result["exit_fill_signature"] == "timer-exit-fill"
+    assert result["entry_slot"] == 12
+    assert result["exit_slot"] == 15

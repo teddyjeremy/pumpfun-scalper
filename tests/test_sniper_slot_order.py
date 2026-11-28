@@ -140,3 +140,34 @@ def test_fetch_confirmed_block_advertises_versioned_transaction_support():
     result = fetch_confirmed_block(123, "test-key", delay_seconds=0, opener=opener)
 
     assert result == {"transactions": []}
+
+
+def test_collect_candidate_slots_includes_high_conviction_timer_paths(tmp_path):
+    mint = "HighConvictionTimerMint"
+    buy = _buy_builder(mint)
+    tape = [
+        buy("execution", 10),
+        buy("entry-fill", 11),
+        buy("gap-a", 12),
+    ]
+    for row, timestamp in zip(tape, [100, 101, 130]):
+        row["block_timestamp"] = timestamp
+    bad = buy("gap-b", 12)
+    bad["virtual_sol_reserves_raw"] += 1
+    bad["block_timestamp"] = 131
+    tape.append(bad)
+    exit_fill = buy("timer-fill", 13)
+    exit_fill["block_timestamp"] = 132
+    tape.append(exit_fill)
+
+    _write_jsonl(tmp_path / "sniper_tape_sniper.jsonl", tape)
+    _write_jsonl(tmp_path / "sniper_v2_trades_sniper.jsonl", [{
+        "mint": mint, "entry_signature": "execution",
+        "exit_signature": "timer", "exit_timestamp": 131,
+    }])
+
+    slots, mints, diagnostics = collect_candidate_slots(str(tmp_path))
+
+    assert 12 in slots
+    assert mint in mints
+    assert diagnostics["trades_with_reserve_discontinuity"] == 1
