@@ -548,3 +548,20 @@ No new TP/SL, timer, buyer-count, wallet-loss or flow threshold should be promot
 | Production/live readiness | **Not approved** |
 
 **Bottom line:** we have built a research-capable sniper and a much better execution audit, but we have not yet found a robust production edge. The next step is to finish PR #36, deepen the post-entry follow-through analysis, and validate any candidate on a fresh out-of-sample observation. Keep paper mode only.
+
+
+## 10. Consolidated execution candidate (2026-11-28)
+
+The research register now has one fixed candidate and a stop to broad feature/threshold sweeps. See [Consolidated Sniper Execution Strategy](SNIPER_CONSOLIDATED_EXECUTION_STRATEGY_2026-11-28.md).
+
+The candidate is the existing high-conviction V2 three-transaction sequence, filtered to at least 1.0 SOL gross buy volume in the final execution transaction, with one shared position and the existing +20% TP / -12% stop / 30-second time cap. The curve replay now adds a 500ms response delay and a strictly later-slot transaction requirement for both entry and exit. Timer exits also require a post-timer later-slot transaction.
+
+The fixed 1 SOL execution-buy gate's reserve-mark ablation was:
+- Run 15 (incomplete capture): +$5.9845 / 63 trades.
+- Run 16: -$0.2168 / 10 trades.
+- Run 17: +$3.7829 / 38 trades.
+- Complete Runs 16–17 combined: +$3.5661 / 48 trades, versus -$2.1499 / 65 trades for the unfiltered high-conviction execution control.
+
+These are selection results only. They are not curve-execution P&L. The next phase is one fixed exact-curve later-slot replay across existing Runs 15–17, not another strategy sweep and not a new observation. Run 15 remains flagged incomplete.
+
+PR #39 fixed the confirmed-block RPC request to advertise version-1 transaction support. The curve replay and slot-order collector now include the fixed high-conviction candidate and timer-exit windows. The candidate's exact-curve results must be evaluated separately by run; no overlapping latency P&Ls are to be pooled.
