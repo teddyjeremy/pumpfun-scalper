@@ -10,6 +10,8 @@ import argparse
 import csv
 import json
 import os
+import time
+import urllib.error
 from collections import defaultdict
 
 from pumpbot.curve_replay import read_jsonl, validate_observed_transition
@@ -142,6 +144,29 @@ def _event_key(row: dict) -> tuple:
     return tuple(row.get(key) for key in EVENT_KEYS)
 
 
+def _public_rpc_block_with_fallback(slot: int, endpoints: list[str],
+                                    retries_per_endpoint: int = 3) -> tuple[dict, str]:
+    """Fetch a confirmed block from an independent public RPC with bounded retries."""
+    last_error = None
+    for endpoint in endpoints:
+        for attempt in range(retries_per_endpoint):
+            try:
+                block = _public_rpc_block(slot, endpoint)
+                time.sleep(0.25)
+                return block, endpoint
+            except urllib.error.HTTPError as exc:
+                last_error = exc
+                if exc.code not in (429, 500, 502, 503, 504):
+                    break
+            except (urllib.error.URLError, TimeoutError, RuntimeError, ValueError) as exc:
+                last_error = exc
+            if attempt + 1 < retries_per_endpoint:
+                time.sleep(min(2 ** attempt, 8))
+    raise RuntimeError(
+        f"all independent public RPC endpoints failed for slot {slot}: {last_error}"
+    )
+
+
 def _path_between(rows: list[dict], previous_signature: str,
                   next_signature: str) -> dict:
     ordered = sorted(rows, key=lambda row: (
@@ -195,7 +220,7 @@ def _path_between(rows: list[dict], previous_signature: str,
     }
 
 
-def audit_candidate_case(case: dict, api_key: str, public_rpc: str,
+def audit_candidate_case(case: dict, api_key: str, public_rpcs: list[str],
                          block_cache: dict, delay_seconds: float = 0.15) -> dict:
     if case.get("derivation_error"):
         return {**case, "conclusion": case["derivation_error"]}
@@ -215,8 +240,8 @@ def audit_candidate_case(case: dict, api_key: str, public_rpc: str,
         helius_block = block_cache[cache_key]
         public_key = (slot, "public")
         if public_key not in block_cache:
-            block_cache[public_key] = _public_rpc_block(slot, public_rpc)
-        public_block = block_cache[public_key]
+            block_cache[public_key] = _public_rpc_block_with_fallback(slot, public_rpcs)
+        public_block, public_endpoint = block_cache[public_key]
 
         launches = {mint: {"symbol": case.get("symbol") or mint[:8]}}
         h_rows, _ = rows_from_block(helius_block, slot, {mint}, launches)
@@ -227,6 +252,7 @@ def audit_candidate_case(case: dict, api_key: str, public_rpc: str,
         p_fp = _block_fingerprints(public_block, {"mint": mint, "slot": slot})
         slot_results.append({
             "slot": slot,
+            "public_rpc_endpoint": public_endpoint,
             "helius_transaction_count": h_fp["transaction_count"],
             "public_transaction_count": p_fp["transaction_count"],
             "same_transaction_order": (
@@ -285,9 +311,12 @@ def main() -> None:
     api_key = os.environ.get("HELIUS_API_KEY", "").strip()
     if not api_key:
         raise SystemExit("HELIUS_API_KEY is required for confirmed-block gap audit")
-    public_rpc = os.environ.get(
-        "SOLANA_PUBLIC_RPC_URL", "https://api.mainnet-beta.solana.com"
-    )
+    public_rpcs = [
+        endpoint.strip() for endpoint in os.environ.get(
+            "SOLANA_PUBLIC_RPC_URLS",
+            "https://solana-rpc.publicnode.com,https://api.mainnet-beta.solana.com",
+        ).split(",") if endpoint.strip()
+    ]
 
     cases = (
         derive_first_gap_cases(args.run15_data, args.run15_candidates, "run15", args.entry_delay)
@@ -298,7 +327,7 @@ def main() -> None:
     for case in cases:
         try:
             results.append(audit_candidate_case(
-                case, api_key, public_rpc, block_cache, args.delay
+                case, api_key, public_rpcs, block_cache, args.delay
             ))
         except Exception as exc:
             results.append({
@@ -356,7 +385,8 @@ def main() -> None:
             lines.append(
                 f"- Slot {slot['slot']}: transaction order matches={slot['same_transaction_order']}; "
                 f"target events match={slot['same_target_events']}; "
-                f"Helius/public target events={slot['helius_target_event_count']}/{slot['public_target_event_count']}"
+                f"Helius/public target events={slot['helius_target_event_count']}/{slot['public_target_event_count']}; "
+                f"public endpoint={slot['public_rpc_endpoint']}"
             )
         for event in row.get("events_only_in_public_rpc", []):
             lines.append(
