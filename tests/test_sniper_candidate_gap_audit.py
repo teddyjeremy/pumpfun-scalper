@@ -64,8 +64,8 @@ def test_derive_first_gap_uses_simulator_entry_pending_boundary(tmp_path):
 def test_path_between_checks_canonical_event_sequence():
     rows = [
         _event("entry", 10, 100, 1000, "buy", 10, 82),
-        _event("middle", 11, 110, 918, "sell", 1, 10),
-        _event("exit", 12, 109, 928, "buy", 10, 77),
+        _event("middle", 11, 91, 1100, "sell", 9, 100),
+        _event("exit", 12, 101, 1001, "buy", 10, 99),
     ]
     result = _path_between(rows, "entry", "exit")
     assert result["previous_boundary_found"] is True
