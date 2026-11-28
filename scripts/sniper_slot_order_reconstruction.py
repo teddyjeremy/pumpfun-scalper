@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 
 from pumpbot.slot_order import reconstruct_slot_order
@@ -14,18 +15,42 @@ def main():
     parser.add_argument("--out", default="./report")
     parser.add_argument("--delay", type=float, default=0.15,
                         help="Seconds between confirmed-block RPC requests")
+    parser.add_argument("--candidate-gap-audit-json",
+                        help="Prior confirmed-block candidate-gap report used to add exact mint/slot targets")
+    parser.add_argument("--run-name", choices=("run15", "run16", "run17"),
+                        help="Session name to select from the candidate-gap report")
     args = parser.parse_args()
     api_key = os.environ.get("HELIUS_API_KEY", "").strip()
     if not api_key:
         raise SystemExit("HELIUS_API_KEY is required for canonical slot-order reconstruction")
+    extra_targets_by_slot = {}
+    if args.candidate_gap_audit_json:
+        if not args.run_name:
+            parser.error("--run-name is required with --candidate-gap-audit-json")
+        with open(args.candidate_gap_audit_json, encoding="utf-8") as handle:
+            audit = json.load(handle)
+        for case in audit.get("results", []):
+            if case.get("run") != args.run_name or case.get("derivation_error"):
+                continue
+            mint = str(case.get("mint") or "")
+            if not mint:
+                continue
+            first_slot = min(int(case["previous_slot"]), int(case["next_slot"]))
+            last_slot = max(int(case["previous_slot"]), int(case["next_slot"]))
+            for slot in range(first_slot, last_slot + 1):
+                extra_targets_by_slot.setdefault(slot, set()).add(mint)
     report = reconstruct_slot_order(
-        args.data_dir, args.out, api_key, delay_seconds=max(0.0, args.delay)
+        args.data_dir, args.out, api_key, delay_seconds=max(0.0, args.delay),
+        extra_targets_by_slot=extra_targets_by_slot,
     )
     print(
         "slot-order reconstruction: "
         f"candidate_slots={len(report['candidate_slots'])} "
         f"fetched={len(report['fetched_slots'])} "
         f"failed={len(report['failed_slots'])} "
+        f"extra_audit_slots={len(report['audit_extra_slots'])} "
+        f"extra_target_pairs={report['audit_extra_target_pairs']} "
+        f"event_rows_recovered={report['target_event_rows_recovered']} "
         f"recovered_signatures={report['target_signatures_recovered']}"
     )
 
