@@ -12,6 +12,8 @@ on:
       - "scripts/apply_sniper_public_rpc_overrides.py"
       - "tests/test_sniper_event_overrides.py"
       - "tests/test_event_cpi_replay.py"
+      - "scripts/sniper_slot_order_reconstruction.py"
+      - "tests/test_sniper_slot_order.py"
       - ".github/workflows/sniper-event-simulation.yml"
   workflow_dispatch:
 
@@ -43,11 +45,26 @@ jobs:
           gh run download 46163072321 --name sniper-reprocessed-source-46055823769 --dir data/run15
           gh run download 46163163655 --name sniper-reprocessed-source-46116613167 --dir data/run16
           gh run download 46163202457 --name sniper-reprocessed-source-46151642812 --dir data/run17
+      - name: Download independent reserve-gap audit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p report/gap_audit
+          gh run download 46180919011 --name sniper-full-reserve-gap-audit --dir report/gap_audit
       - name: Rebuild all three canonical tapes using inner event CPI payloads
         run: |
-          python -m scripts.sniper_slot_order_reconstruction --data-dir ./data/run15/data --out ./report/slot_order_run15
-          python -m scripts.sniper_slot_order_reconstruction --data-dir ./data/run16/data --out ./report/slot_order_run16
-          python -m scripts.sniper_slot_order_reconstruction --data-dir ./data/run17/data --out ./report/slot_order_run17
+          python -m scripts.sniper_slot_order_reconstruction \
+            --run run15 --data-dir ./data/run15/data --out ./report/slot_order_run15 \
+            --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --open-position-audit-json ./report/gap_audit/sniper_unresolved_reserve_gap_audit.json
+          python -m scripts.sniper_slot_order_reconstruction \
+            --run run16 --data-dir ./data/run16/data --out ./report/slot_order_run16 \
+            --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --open-position-audit-json ./report/gap_audit/sniper_unresolved_reserve_gap_audit.json
+          python -m scripts.sniper_slot_order_reconstruction \
+            --run run17 --data-dir ./data/run17/data --out ./report/slot_order_run17 \
+            --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --open-position-audit-json ./report/gap_audit/sniper_unresolved_reserve_gap_audit.json
       - name: Run chronological executable-value simulation
         run: |
           python scripts/sniper_event_driven_executable_sim.py \
