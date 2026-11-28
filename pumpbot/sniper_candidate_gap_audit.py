@@ -273,6 +273,8 @@ def _events_with_program_ids(logs: list[str]) -> list[dict]:
                 stack = stack[:len(stack) - 1 - stack[::-1].index(program_id)]
         elif line.startswith("Program data: "):
             for kind, event in events_from_logs([line]):
+                if kind != "trade":
+                    continue
                 tagged.append({
                     "kind": kind,
                     "program_id": stack[-1] if stack else None,
