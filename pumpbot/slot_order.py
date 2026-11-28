@@ -226,7 +226,6 @@ def rows_from_block(
         logs = meta.get("logMessages") or []
         if not logs:
             transactions_without_logs += 1
-            continue
         event_index = 0
         for kind, event in events_from_transaction(transaction):
             if kind != "trade" or event.get("mint") not in target_mints:
