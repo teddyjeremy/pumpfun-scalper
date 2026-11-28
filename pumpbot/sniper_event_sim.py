@@ -179,13 +179,14 @@ def simulate_dataset(
     stake_usd: float = DEFAULT_STAKE_USD,
     gas_usd: float = DEFAULT_GAS_USD,
     delay_seconds: float = DEFAULT_DELAY_SECONDS,
+    entry_timeout_seconds: float = 3.0,
     take_profit_pct: float = DEFAULT_TAKE_PROFIT,
     stop_loss_pct: float = DEFAULT_STOP_LOSS,
     max_hold_seconds: float = DEFAULT_MAX_HOLD_SECONDS,
     max_formula_error: float = MAX_FORMULA_ERROR,
     source_complete: bool = True,
 ) -> dict:
-    if min(sol_usd, wallet_usd, stake_usd) <= 0 or gas_usd < 0 or delay_seconds < 0:
+    if min(sol_usd, wallet_usd, stake_usd) <= 0 or gas_usd < 0 or delay_seconds < 0 or entry_timeout_seconds <= 0:
         raise ValueError("invalid wallet, stake, SOL price, gas, or delay")
     candidates, timeline, event_index, launches = _load_dataset(data_dir)
     candidate_by_seq = {}
@@ -217,6 +218,16 @@ def simulate_dataset(
         mint = event["mint"]
         rows = event["rows"]
         final_event = rows[-1]
+
+        # Do not let an unfilled entry order lock the only wallet indefinitely.
+        if pending_entry is not None and now > pending_entry["expires_at"]:
+            skipped["entry_fill_timeout"] += 1
+            candidate_ledger.append({
+                "mint": pending_entry["mint"], "symbol": pending_entry["symbol"],
+                "entry_sequence": pending_entry["entry_sequence"],
+                "status": "unfilled", "reason": "entry_fill_timeout",
+            })
+            pending_entry = None
 
         # A wall-clock timer can fire between transactions. The previous observed
         # slot on this mint is the last safe trigger boundary before the timer.
@@ -448,6 +459,7 @@ def simulate_dataset(
                         "trigger_slot": event["slot"],
                         "trigger_at": now,
                         "not_before": now + delay_seconds,
+                        "expires_at": now + delay_seconds + entry_timeout_seconds,
                         "last_observed_event": final_event,
                         "max_formula_error": 0.0,
                     }
@@ -525,6 +537,7 @@ def simulate_dataset(
         "assumptions": {
             "wallet_usd": wallet_usd, "stake_usd": stake_usd, "sol_usd": sol_usd,
             "round_trip_gas_usd": gas_usd, "response_delay_seconds": delay_seconds,
+            "entry_order_timeout_seconds_after_delay": entry_timeout_seconds,
             "strict_later_slot_complete_transaction": True,
             "take_profit_executable_liquidation_return": take_profit_pct,
             "stop_loss_executable_liquidation_return": stop_loss_pct,
@@ -580,7 +593,7 @@ def build_event_simulation(data_dirs: dict[str, str], out_dir: str, **kwargs) ->
         "method": [
             "Use the existing V2 three-transaction candidate records and fixed >=1 SOL execution-transaction buy-volume gate; no signal threshold retuning.",
             "Merge candidate-mint transaction streams using recorded global observation_sequence and observed_at_epoch, not guessed timestamp ordering.",
-            "Wait the configured response delay, then require a complete transaction in a strictly later slot for entry and exit.",
+            "Wait the configured response delay, then require a complete transaction in a strictly later slot for entry and exit; cancel an unfilled entry after the configured order timeout.",
             "Buy after the final event of the eligible entry transaction using exact integer Pump curve quotes and observed entry fee rates.",
             "After entry, replay every complete transaction on that mint against counterfactual reserves; quote executable full-position liquidation after each transaction.",
             "Trigger take-profit and stop-loss on executable liquidation proceeds relative to the fixed stake; trigger the 30-second timer from the actual entry fill callback time.",
