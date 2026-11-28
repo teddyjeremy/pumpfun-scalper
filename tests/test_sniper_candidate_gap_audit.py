@@ -326,3 +326,17 @@ def test_target_event_diagnostics_exposes_unknown_program_data_discriminator(mon
     assert rows[0]["instruction_event_count_delta"] == 1
     assert rows[0]["program_data_diagnostics"][0]["known_event_kind"] is None
     assert rows[0]["program_data_diagnostics"][1]["known_event_kind"] == "trade"
+
+
+def test_decode_event_cpi_instruction_recognizes_anchor_trade_event():
+    import base58
+
+    from pumpbot import sniper_candidate_gap_audit as audit
+
+    raw = audit.ANCHOR_EVENT_IX_TAG + audit.TRADE_EVENT_DISC + b"\x00" * 8
+    encoded = base58.b58encode(raw).decode()
+    result = audit._decode_event_cpi_instruction(encoded)
+
+    assert result["is_anchor_event_cpi"] is True
+    assert result["event_discriminator_hex"] == audit.TRADE_EVENT_DISC.hex()
+    assert result["event_kind"] == "trade"
