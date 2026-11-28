@@ -153,3 +153,51 @@ def test_unparsed_target_transactions_exposes_success_and_failed_touches(monkeyp
     assert rows[0]["pump_program_invoked_in_logs"] is True
     assert rows[1]["successful_without_decoded_trade"] is False
     assert rows[1]["no_logs"] is True
+
+
+def test_target_account_balance_deltas_capture_curve_and_token_changes(monkeypatch):
+    from pumpbot import sniper_candidate_gap_audit as audit
+
+    monkeypatch.setattr(audit, "_bonding_curve_address", lambda _mint: "curve-pda")
+    transaction = {
+        "transaction": {
+            "message": {
+                "accountKeys": ["curve-pda", "pump-program", "curve-token-account"],
+                "instructions": [{
+                    "programIdIndex": 1,
+                    "accounts": [0, 2],
+                    "data": "abcdef0123456789",
+                }],
+            }
+        },
+        "meta": {
+            "preBalances": [1_000, 10, 20],
+            "postBalances": [1_250, 10, 20],
+            "preTokenBalances": [{
+                "accountIndex": 2, "mint": "target-mint", "owner": "curve-pda",
+                "uiTokenAmount": {"amount": "900"},
+            }],
+            "postTokenBalances": [{
+                "accountIndex": 2, "mint": "target-mint", "owner": "curve-pda",
+                "uiTokenAmount": {"amount": "750"},
+            }],
+            "innerInstructions": [],
+        },
+    }
+
+    result = audit._target_account_balance_deltas(transaction, "target-mint")
+    assert result["curve_lamport_deltas"] == [{
+        "account_index": 0,
+        "pre_lamports": 1_000,
+        "post_lamports": 1_250,
+        "delta_lamports": 250,
+    }]
+    assert result["target_mint_token_deltas"] == [{
+        "account_index": 2,
+        "account": "curve-token-account",
+        "owner": "curve-pda",
+        "pre_amount": 900,
+        "post_amount": 750,
+        "delta_amount": -150,
+    }]
+    assert result["target_account_instructions"][0]["program_id"] == "pump-program"
