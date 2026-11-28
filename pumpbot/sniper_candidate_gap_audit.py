@@ -832,6 +832,16 @@ def main() -> None:
                         lines.extend(
                             f"  - Trace: {line}" for line in tx.get("relevant_log_trace", [])
                         )
+                    for cpi in tx.get("balance_deltas", {}).get("event_cpi_diagnostics", []):
+                        lines.append(
+                            f"  - Event CPI outer_ix={cpi['outer_instruction_index']} "
+                            f"inner_ix={cpi['instruction_index']}: "
+                            f"Anchor event={cpi.get('is_anchor_event_cpi')}, "
+                            f"kind={cpi.get('event_kind')}, "
+                            f"discriminator={cpi.get('event_discriminator_hex')}, "
+                            f"decoded={bool(cpi.get('decoded_event'))}, "
+                            f"decode_error={cpi.get('decode_error')}"
+                        )
             lines.append(
                 f"- Slot {slot['slot']}: transaction order matches={slot['same_transaction_order']}; "
                 f"target events match={slot['same_target_events']}; "
