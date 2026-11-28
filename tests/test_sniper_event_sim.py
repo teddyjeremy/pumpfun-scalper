@@ -106,3 +106,40 @@ def test_capture_end_does_not_force_liquidation(tmp_path):
     assert result["summary"]["closed_trades"] == 0
     assert result["summary"]["open_position_at_capture_end"]["status"] == "open_at_capture_end"
     assert result["summary"]["ending_cash_usd"] == 9.0
+
+
+
+def test_unfilled_entry_expires_and_does_not_block_next_candidate(tmp_path):
+    mint_a, mint_b = "StaleMint", "NextMint"
+    row_a = _buy(mint_a, "stale-signal", 10, 20_000_000,
+                 30_000_000_000, 1_000_000_000_000_000, 700_000_000_000_000)
+    row_b0 = _buy(mint_b, "next-signal", 20, 20_000_000,
+                  30_000_000_000, 1_000_000_000_000_000, 700_000_000_000_000)
+    row_b1 = _buy(mint_b, "next-fill", 21, 20_000_000,
+                  row_b0["virtual_sol_reserves_raw"],
+                  row_b0["virtual_token_reserves_raw"],
+                  row_b0["real_token_reserves_raw"])
+    _write_jsonl(tmp_path / "sniper_tape_block_ordered_sniper.jsonl", [row_a, row_b0, row_b1])
+    _write_jsonl(tmp_path / "sniper_transactions_sniper.jsonl", [
+        {"mint": mint_a, "signature": "stale-signal", "observation_sequence": 1,
+         "observed_at_epoch": 100.0, "timestamp": 100, "slot": 10},
+        {"mint": mint_b, "signature": "next-signal", "observation_sequence": 2,
+         "observed_at_epoch": 104.0, "timestamp": 104, "slot": 20},
+        {"mint": mint_b, "signature": "next-fill", "observation_sequence": 3,
+         "observed_at_epoch": 104.6, "timestamp": 104, "slot": 21},
+    ])
+    _write_jsonl(tmp_path / "sniper_launches_sniper.jsonl", [])
+    _write_jsonl(tmp_path / "sniper_v2_trades_sniper.jsonl", [
+        {"mint": mint_a, "symbol": "STALE", "entry_signature": "stale-signal",
+         "entry_sequence": 1, "entry_slot": 10, "entry_buy_sol": 1.2},
+        {"mint": mint_b, "symbol": "NEXT", "entry_signature": "next-signal",
+         "entry_sequence": 2, "entry_slot": 20, "entry_buy_sol": 1.2},
+    ])
+
+    result = simulate_dataset(
+        str(tmp_path), run_label="expiry", sol_usd=71.69,
+        delay_seconds=0.5, entry_timeout_seconds=3.0,
+    )
+    assert result["summary"]["entries_filled"] == 1
+    assert result["summary"]["open_position_at_capture_end"]["mint"] == mint_b
+    assert any(row.get("reason") == "entry_fill_timeout" for row in result["candidates"])
