@@ -200,6 +200,7 @@ def _target_account_balance_deltas(transaction: dict, mint: str) -> dict:
 
     pre_tokens = token_map(meta.get("preTokenBalances"))
     post_tokens = token_map(meta.get("postTokenBalances"))
+    watched_account_indices = set(curve_indices) | set(pre_tokens) | set(post_tokens)
     token_deltas = []
     for index in sorted(set(pre_tokens) | set(post_tokens)):
         before = pre_tokens.get(index, {"amount": 0, "owner": None, "account": None})
@@ -230,7 +231,7 @@ def _target_account_balance_deltas(transaction: dict, mint: str) -> dict:
                 int(index) for index in account_indices
                 if isinstance(index, int) and 0 <= index < len(keys)
             ]
-            if curve_indices and not set(touched).intersection(curve_indices) and program_id != PUMP_PROGRAM_ID:
+            if watched_account_indices and not set(touched).intersection(watched_account_indices) and program_id != PUMP_PROGRAM_ID:
                 continue
             parsed = instruction.get("parsed")
             instructions.append({
