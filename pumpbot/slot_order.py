@@ -38,9 +38,9 @@ def _signature_indices(rows: list[dict]) -> dict[str, int]:
 def collect_candidate_slots(data_dir: str) -> tuple[set[int], set[str], dict]:
     """Find slots requiring canonical ordering or block backfill.
 
-    Only intervals from existing latency-lane entry decisions through their
-    later-slot exit fill are considered. A broken same-slot edge requests that
-    slot; a cross-slot edge requests both endpoints and short gaps between them.
+    Only intervals from existing latency lanes and the fixed high-conviction
+    candidate are considered. Timer exits are bounded by the recorded timer
+    timestamp and a later-slot transaction; a broken edge requests its slot.
     """
     tape = read_jsonl(os.path.join(data_dir, "sniper_tape_sniper.jsonl"))
     by_mint: dict[str, list[dict]] = defaultdict(list)
@@ -65,21 +65,42 @@ def collect_candidate_slots(data_dir: str) -> tuple[set[int], set[str], dict]:
             mint = trade.get("mint")
             rows = by_mint.get(mint)
             entry_sig, exit_sig = trade.get("entry_signature"), trade.get("exit_signature")
-            if not rows or not entry_sig or not exit_sig or exit_sig == "timer":
+            if not rows or not entry_sig or not exit_sig:
                 diagnostics["skipped_missing_signature"] += 1
                 continue
             indices = _signature_indices(rows)
-            if entry_sig not in indices or exit_sig not in indices:
+            if entry_sig not in indices:
                 diagnostics["skipped_missing_signature"] += 1
                 continue
-            entry_index, exit_index = indices[entry_sig], indices[exit_sig]
+            entry_index = indices[entry_sig]
+            entry_slot = int(rows[entry_index].get("slot") or 0)
+            if exit_sig == "timer":
+                timer_timestamp = int(trade.get("exit_timestamp") or 0)
+                candidates = [
+                    index for index, event in enumerate(rows)
+                    if index > entry_index
+                    and int(event.get("block_timestamp") or 0) <= timer_timestamp
+                ]
+                if not candidates:
+                    diagnostics["skipped_missing_signature"] += 1
+                    continue
+                exit_index = candidates[-1]
+                exit_slot = int(rows[exit_index].get("slot") or 0)
+                exit_fill_index = _first_later_slot_index(
+                    rows, exit_index, exit_slot,
+                    not_before_timestamp=timer_timestamp,
+                )
+            else:
+                if exit_sig not in indices:
+                    diagnostics["skipped_missing_signature"] += 1
+                    continue
+                exit_index = indices[exit_sig]
+                exit_slot = int(rows[exit_index].get("slot") or 0)
+                exit_fill_index = _first_later_slot_index(rows, exit_index, exit_slot)
             if exit_index <= entry_index:
                 diagnostics["skipped_missing_signature"] += 1
                 continue
-            entry_slot = int(rows[entry_index].get("slot") or 0)
-            exit_slot = int(rows[exit_index].get("slot") or 0)
             entry_fill_index = _first_later_slot_index(rows, entry_index, entry_slot)
-            exit_fill_index = _first_later_slot_index(rows, exit_index, exit_slot)
             if entry_fill_index is None or exit_fill_index is None or exit_fill_index <= entry_fill_index:
                 diagnostics["skipped_missing_later_slot_exit"] += 1
                 continue
