@@ -8,7 +8,10 @@ on:
       - "pumpbot/sniper_reserve_gap_audit.py"
       - "pumpbot/sniper_candidate_gap_audit.py"
       - "pumpbot/sniper_event_sim.py"
+      - "pumpbot/events.py"
+      - "pumpbot/slot_order.py"
       - "tests/test_sniper_reserve_gap_audit.py"
+      - "tests/test_event_cpi_replay.py"
       - "tests/test_sniper_candidate_gap_audit.py"
 
 permissions:
