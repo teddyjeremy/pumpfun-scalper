@@ -233,7 +233,7 @@ def simulate_dataset(
 
         # A wall-clock timer can fire between transactions. The previous observed
         # slot on this mint is the last safe trigger boundary before the timer.
-        if position is not None and pending_exit is None:
+        if position is not None and not position.get("terminal_status") and pending_exit is None:
             timer_at = position["entry_observed_at"] + max_hold_seconds
             if now >= timer_at:
                 pending_exit = {
@@ -626,7 +626,7 @@ def build_event_simulation(data_dirs: dict[str, str], out_dir: str, **kwargs) ->
             "Actual priority-fee competition, failed submissions, transaction landing probability, rent/account creation costs and SOL/USD movement are not fully modeled.",
             "Only the 90 selected candidate-mint tape streams are merged for wallet scheduling. Other non-candidate mints cannot change the candidate-mint curve, but omitted global events mean this is not a complete chain replay.",
             "Run 15 is an incomplete source capture and must not be treated as a full session.",
-            "A curve path with reserve discontinuity, unsupported cashback, curve completion or invalid quote is not silently liquidated.",
+            "A curve path with reserve discontinuity, unsupported cashback, curve completion or invalid quote is not silently liquidated; once a path is invalid, current executable equity is unavailable rather than carrying a stale quote forward.",
         ],
         "results": results,
     }
@@ -661,15 +661,18 @@ def _write_reports(report: dict, out_dir: str) -> None:
     for label, summary in report["sessions"].items():
         wr = "n/a" if summary["win_rate"] is None else f"{summary['win_rate']*100:.1f}%"
         pf = "n/a" if summary["profit_factor"] is None else f"{summary['profit_factor']:.2f}"
+        equity_text = "n/a (invalid path)" if summary["ending_equity_usd"] is None else f"${summary['ending_equity_usd']:.4f}"
+        dd_text = f"${summary['max_drawdown_usd']:.4f}" + ("*" if summary["max_drawdown_status"] != "full_observed_session" else "")
         lines.append(
             f"| {label} | {summary['candidate_count']} | {summary['entries_filled']} | "
             f"{summary['closed_trades']} | {summary['wins']}/{summary['losses']} | {wr} | "
             f"${summary['net_realized_pnl_usd']:.4f} | {pf} | "
-            f"${summary['max_drawdown_usd']:.4f} | ${summary['ending_cash_usd']:.4f} | "
-            f"${summary['ending_equity_usd']:.4f} |"
+            f"{dd_text} | ${summary['ending_cash_usd']:.4f} | "
+            f"{equity_text} |"
         )
     pooled = report["pooled_sessions"]
     lines += [
+        "", "* Max drawdown marked with * is measured only through the last valid curve state; ending equity is unavailable after a reserve-path failure. The last valid liquidation quote is retained for diagnosis but is not treated as current.",
         "", "## Pooled session outcomes", "",
         f"- Closed trades: {pooled['closed_trades']} ({pooled['wins']} wins / {pooled['losses']} losses)",
         f"- Net realized P&L: ${pooled['net_realized_pnl_usd']:.6f}",
