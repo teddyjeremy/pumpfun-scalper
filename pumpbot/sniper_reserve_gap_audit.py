@@ -114,7 +114,7 @@ def _block_fingerprints(block: dict, case: dict) -> dict:
     return {
         "transaction_count": len(signatures),
         "signature_order_sha256": hashlib.sha256(
-            "\\n".join(signatures).encode("utf-8")
+            "\n".join(signatures).encode("utf-8")
         ).hexdigest(),
         "target_event_count": len(events),
         "target_event_sha256": hashlib.sha256(
