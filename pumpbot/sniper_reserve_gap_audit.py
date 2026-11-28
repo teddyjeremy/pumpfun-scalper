@@ -1,4 +1,4 @@
-"""Targeted confirmed-block audit for the two unresolved event-simulator reserve gaps.
+"""Targeted confirmed-block audit for unresolved event-simulator reserve gaps.
 
 This is a read-only Helius getBlock audit. It never submits transactions.
 """
@@ -35,6 +35,26 @@ GAPS = [
         "next_signature": "FRxAcnQzNbEMVNoZBtBFVT2n1sJa7Ef7vSq4vZFXwGQPTEQg9Yh6TtujqHdwFsSUVtkquYrHwqcNsMF8hgVifWK",
         "previous_observation_sequence": 45175,
         "next_observation_sequence": 45176,
+    },
+    {
+        "run": "run15",
+        "symbol": "FROG",
+        "mint": "G26dnSXYHeNe7av3csoddg2AHDAMeJ3rxbPjCj6npump",
+        "slot": 474668048,
+        "previous_signature": "Sunpaq6YZZBh7VN3e6JzG949Rs2TKbJtwUyJ7pXpL4VSxLsKnPgCCKtptyoHuNgaLXnYx2FK5ZTGc5FweF46Te7",
+        "next_signature": "qpfxhDsdvRCdwDzjLxW5Kj5RTrjJQZajYXRi2gayHi4EG8y2i7UznUxYfSv2NhDNdof6LbQQ9Vkzf6nvRSQmXwh",
+        "previous_observation_sequence": 44511,
+        "next_observation_sequence": 44512,
+    },
+    {
+        "run": "run17",
+        "symbol": "FREEFALL",
+        "mint": "GMHegGzw1WZ5vyAsw3FFPoqB5iL3Gfy8vSmUfMxwpump",
+        "slot": 474991353,
+        "previous_signature": "2VXEmw8gVrAka6MWbC7SJ6Figqghq7eMdDn14DCaHpJgVL6Kpx3sHxyQxNtDivEGo2Hhc3PBGayWDZE1WzXaG3kS",
+        "next_signature": "3Ga5nyAUHk4b7SGz4km3T5ndxroFgeShjAq4m1648GLE1Gc4Yg4UKNfe8QLbBQXh2zRweLZ26odTGPBcAFjPr69v",
+        "previous_observation_sequence": 167837,
+        "next_observation_sequence": 167838,
     },
     {
         "run": "run17",
