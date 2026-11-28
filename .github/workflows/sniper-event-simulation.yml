@@ -1,0 +1,50 @@
+name: Sniper event-driven executable simulation
+
+on:
+  pull_request:
+    paths:
+      - "pumpbot/sniper_event_sim.py"
+      - "scripts/sniper_event_driven_executable_sim.py"
+      - "tests/test_sniper_event_sim.py"
+      - ".github/workflows/sniper-event-simulation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  simulate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Download existing reprocessed observation tapes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p data/run15 data/run16 data/run17
+          gh run download 46163072321 --name sniper-reprocessed-source-46055823769 --dir data/run15
+          gh run download 46163163655 --name sniper-reprocessed-source-46116613167 --dir data/run16
+          gh run download 46163202457 --name sniper-reprocessed-source-46151642812 --dir data/run17
+      - name: Run chronological executable-value simulation
+        run: |
+          python scripts/sniper_event_driven_executable_sim.py \
+            --run15-data data/run15/data \
+            --run16-data data/run16/data \
+            --run17-data data/run17/data \
+            --out report
+      - name: Upload simulation reports and ledgers
+        uses: actions/upload-artifact@v4
+        with:
+          name: sniper-event-driven-executable-simulation
+          path: report/sniper_event*
+          if-no-files-found: error
+          retention-days: 30
