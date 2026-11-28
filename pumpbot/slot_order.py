@@ -18,6 +18,7 @@ from typing import Callable
 
 from .curve_replay import (
     LANES,
+    LANE_EXECUTION_DELAY_SECONDS,
     _first_later_slot_index,
     read_jsonl,
     validate_observed_transition,
@@ -43,6 +44,11 @@ def collect_candidate_slots(data_dir: str) -> tuple[set[int], set[str], dict]:
     timestamp and a later-slot transaction; a broken edge requests its slot.
     """
     tape = read_jsonl(os.path.join(data_dir, "sniper_tape_sniper.jsonl"))
+    observed_times = {
+        (row.get("mint"), row.get("signature")): float(row["observed_at_epoch"])
+        for row in read_jsonl(os.path.join(data_dir, "sniper_transactions_sniper.jsonl"))
+        if row.get("mint") and row.get("signature") and row.get("observed_at_epoch") is not None
+    }
     by_mint: dict[str, list[dict]] = defaultdict(list)
     for row in tape:
         if row.get("quote_mint") == SOL and row.get("mint") and row.get("signature"):
@@ -58,7 +64,8 @@ def collect_candidate_slots(data_dir: str) -> tuple[set[int], set[str], dict]:
         "skipped_missing_later_slot_exit": 0,
     }
 
-    for filename in LANES.values():
+    for lane_name, filename in LANES.items():
+        delay = LANE_EXECUTION_DELAY_SECONDS.get(lane_name, 0.0)
         trades = read_jsonl(os.path.join(data_dir, filename))
         for trade in trades:
             diagnostics["lane_trades_scanned"] += 1
@@ -88,7 +95,8 @@ def collect_candidate_slots(data_dir: str) -> tuple[set[int], set[str], dict]:
                 exit_slot = int(rows[exit_index].get("slot") or 0)
                 exit_fill_index = _first_later_slot_index(
                     rows, exit_index, exit_slot,
-                    not_before_timestamp=timer_timestamp,
+                    not_before_epoch=float(timer_timestamp) + delay,
+                    observed_times=observed_times, mint=mint,
                 )
             else:
                 if exit_sig not in indices:
@@ -96,11 +104,27 @@ def collect_candidate_slots(data_dir: str) -> tuple[set[int], set[str], dict]:
                     continue
                 exit_index = indices[exit_sig]
                 exit_slot = int(rows[exit_index].get("slot") or 0)
-                exit_fill_index = _first_later_slot_index(rows, exit_index, exit_slot)
+                trigger_observed_at = observed_times.get(
+                    (mint, exit_sig),
+                    float(rows[exit_index].get("block_timestamp") or 0),
+                )
+                exit_fill_index = _first_later_slot_index(
+                    rows, exit_index, exit_slot,
+                    not_before_epoch=float(trigger_observed_at) + delay,
+                    observed_times=observed_times, mint=mint,
+                )
             if exit_index <= entry_index:
                 diagnostics["skipped_missing_signature"] += 1
                 continue
-            entry_fill_index = _first_later_slot_index(rows, entry_index, entry_slot)
+            entry_observed_at = observed_times.get(
+                (mint, entry_sig),
+                float(rows[entry_index].get("block_timestamp") or 0),
+            )
+            entry_fill_index = _first_later_slot_index(
+                rows, entry_index, entry_slot,
+                not_before_epoch=float(entry_observed_at) + delay,
+                observed_times=observed_times, mint=mint,
+            )
             if entry_fill_index is None or exit_fill_index is None or exit_fill_index <= entry_fill_index:
                 diagnostics["skipped_missing_later_slot_exit"] += 1
                 continue
