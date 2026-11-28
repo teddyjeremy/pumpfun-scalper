@@ -48,8 +48,8 @@ def _tx(index, signature, event):
 
 
 def test_candidate_backfill_uses_full_identical_cpi_sequence_not_truncated_logs():
-    first = _event(30_010, 999_900, 10, 100)
-    second = _event(30_020, 999_800, 10, 100)
+    first = _event(30_010, 999_701, 10, 299)
+    second = _event(30_020, 999_402, 10, 299)
     case = {
         "run": "run15",
         "symbol": "TEST",
@@ -82,7 +82,7 @@ def test_candidate_backfill_uses_full_identical_cpi_sequence_not_truncated_logs(
 def test_candidate_backfill_rejects_rpc_event_cpi_disagreement():
     first = _event(30_010, 999_900, 10, 100)
     second = _event(30_020, 999_800, 10, 100)
-    different = _event(30_021, 999_800, 11, 100)
+    different = _event(30_021, 999_402, 11, 299)
     case = {"run": "run15", "symbol": "TEST", "mint": "CandidateMint"}
     slot_case = {
         "slot": 123,
