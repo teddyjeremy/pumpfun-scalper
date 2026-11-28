@@ -7,6 +7,7 @@ boundary slot(s). Read-only: it never submits transactions or changes strategy.
 from __future__ import annotations
 
 import argparse
+import base64
 import csv
 import json
 import os
@@ -15,7 +16,7 @@ import urllib.error
 from collections import defaultdict
 
 from pumpbot.curve_replay import read_jsonl, validate_observed_transition
-from pumpbot.events import events_from_logs
+from pumpbot.events import COMPLETE_EVENT_DISC, CREATE_EVENT_DISC, TRADE_EVENT_DISC, events_from_logs
 from pumpbot.slot_order import fetch_confirmed_block, rows_from_block
 from pumpbot.sniper_reserve_gap_audit import (
     _account_key_strings,
@@ -400,14 +401,61 @@ def _target_event_transactions(block: dict, mint: str) -> list[dict]:
         ]
         if not target_events:
             continue
+        instruction_lines = [
+            line for line in logs
+            if line.startswith("Program log: Instruction:")
+        ]
+        program_data_lines = [
+            line for line in logs if line.startswith("Program data: ")
+        ]
+        known_discriminators = {
+            TRADE_EVENT_DISC: "trade",
+            CREATE_EVENT_DISC: "create",
+            COMPLETE_EVENT_DISC: "complete",
+        }
+        program_data_diagnostics = []
+        for line_index, line in enumerate(program_data_lines):
+            encoded = line[len("Program data: "):]
+            try:
+                raw = base64.b64decode(encoded, validate=True)
+                discriminator = raw[:8]
+                program_data_diagnostics.append({
+                    "line_index": line_index,
+                    "discriminator_hex": discriminator.hex(),
+                    "known_event_kind": known_discriminators.get(discriminator),
+                    "payload_length": len(raw),
+                    "payload_prefix_hex": raw[:32].hex(),
+                    "base64_prefix": encoded[:48],
+                })
+            except Exception as exc:
+                program_data_diagnostics.append({
+                    "line_index": line_index,
+                    "decode_error": type(exc).__name__,
+                    "base64_prefix": encoded[:48],
+                })
+        trade_instruction_count = sum(
+            any(name in line for name in ("Instruction: Buy", "Instruction: Sell"))
+            for line in instruction_lines
+        )
+        decoded_trade_count = sum(event.get("kind") == "trade" for event in target_events)
         diagnostics.append({
             "transaction_index": transaction_index,
             "signature": signature,
             "meta_error": meta.get("err"),
             "events": target_events,
-            "instruction_lines": [
+            "instruction_lines": instruction_lines,
+            "trade_instruction_log_count": trade_instruction_count,
+            "decoded_trade_event_count": decoded_trade_count,
+            "instruction_event_count_delta": trade_instruction_count - decoded_trade_count,
+            "program_data_count": len(program_data_lines),
+            "program_data_diagnostics": program_data_diagnostics,
+            "relevant_log_trace": [
                 line for line in logs
-                if line.startswith("Program log: Instruction:")
+                if " invoke [" in line
+                or line.startswith("Program log: Instruction:")
+                or line.startswith("Program data: ")
+                or line.endswith(" success")
+                or " failed:" in line
             ],
             "balance_deltas": _target_account_balance_deltas(transaction, mint),
         })
