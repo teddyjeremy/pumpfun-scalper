@@ -632,7 +632,7 @@ def build_event_simulation(data_dirs: dict[str, str], out_dir: str, **kwargs) ->
         "pooled_sessions": combined,
         "method": [
             "Use the existing V2 three-transaction candidate records and fixed >=1 SOL execution-transaction buy-volume gate; no signal threshold retuning.",
-            "Merge candidate-mint transaction streams using recorded global observation_sequence and observed_at_epoch, not guessed timestamp ordering.",
+            "Merge candidate-mint transaction streams using recorded global observation_sequence and observed_at_epoch, not guessed timestamp ordering; reject timestamp or slot regressions against the sequence.",
             "Wait the configured response delay, then require a complete transaction in a strictly later slot for entry and exit; cancel an unfilled entry after the configured order timeout.",
             "Buy after the final event of the eligible entry transaction using exact integer Pump curve quotes and observed entry fee rates.",
             "After entry, replay every complete transaction on that mint against counterfactual reserves; quote executable full-position liquidation after each transaction.",
