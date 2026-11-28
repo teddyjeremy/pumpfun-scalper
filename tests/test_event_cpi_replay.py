@@ -113,3 +113,14 @@ def test_confirmed_block_rows_use_inner_cpi_events():
     assert rows[0]["side"] == "buy"
     assert rows[0]["sol_amount_raw"] == 500
     assert rows[0]["token_amount_raw"] == 225
+
+
+def test_failed_transaction_events_are_not_committed_to_trade_tape():
+    payload = _trade_event(8, 600, 250)
+    transaction = _transaction_with_cpis(
+        [payload],
+        logs=["Program data: " + base64.b64encode(payload).decode()],
+    )
+    transaction["meta"]["err"] = {"InstructionError": [0, {"Custom": 1}]}
+
+    assert events_from_transaction(transaction) == []
