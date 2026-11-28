@@ -382,6 +382,11 @@ def reconstruct_slot_order(
         (row.get("mint"), row.get("signature"), int(row.get("slot") or 0))
         for row in block_rows
     }
+    raw_target_rows_replaced = sum(
+        1 for row in original_rows
+        if (row.get("mint"), int(row.get("slot") or 0)) in replace_pairs
+    )
+    target_event_rows_recovered = max(0, len(block_rows) - raw_target_rows_replaced)
     report = {
         "model": "confirmed-block transaction ordering and targeted Pump trade-event backfill",
         "paper_only": True,
@@ -398,10 +403,8 @@ def reconstruct_slot_order(
         "block_transactions": sum(x["block_transactions"] for x in block_summaries.values()),
         "decoded_target_trade_events": len(block_rows),
         "target_signatures_recovered": len(block_signatures - original_signatures),
-        "raw_target_rows_replaced": sum(
-            1 for row in original_rows
-            if (row.get("mint"), int(row.get("slot") or 0)) in replace_pairs
-        ),
+        "raw_target_rows_replaced": raw_target_rows_replaced,
+        "target_event_rows_recovered": target_event_rows_recovered,
         "additional_trade_events_vs_original": (
             len(block_rows) - sum(
                 1 for row in original_rows
@@ -434,6 +437,7 @@ def reconstruct_slot_order(
         f"- Decoded target trade events: {len(block_rows)}",
         f"- Original target rows replaced: {report['raw_target_rows_replaced']}",
         f"- Net additional trade events vs original: {report['additional_trade_events_vs_original']}",
+        f"- Additional event rows recovered: {target_event_rows_recovered}",
         f"- Newly recovered target signatures: {len(block_signatures - original_signatures)}",
         f"- Ordered tape rows: {len(ordered_rows)}",
         "",
