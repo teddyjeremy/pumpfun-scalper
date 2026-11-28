@@ -15,6 +15,8 @@ import base58
 TRADE_EVENT_DISC = bytes.fromhex("bddb7fd34ee661ee")
 CREATE_EVENT_DISC = bytes.fromhex("1b72a94ddeeb6376")
 COMPLETE_EVENT_DISC = bytes.fromhex("5f72619cd42e9808")
+ANCHOR_EVENT_IX_TAG = bytes.fromhex("e445a52e51cb9a1d")
+PUMP_PROGRAM_ID = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
 TRADE_B64 = base64.b64encode(TRADE_EVENT_DISC)[:8].decode()
 CREATE_B64 = base64.b64encode(CREATE_EVENT_DISC)[:8].decode()
 COMPLETE_B64 = base64.b64encode(COMPLETE_EVENT_DISC)[:8].decode()
@@ -145,6 +147,70 @@ def events_from_logs(logs: list[str]) -> list[tuple[str, dict]]:
             if ev:
                 out.append(("complete", ev))
     return out
+
+
+def events_from_transaction(transaction: dict) -> list[tuple[str, dict]]:
+    """Decode Pump events from inner event-CPI instructions, falling back to logs.
+
+    Anchor emit_cpi! payloads survive transaction log truncation. If a transaction
+    contains recognized Pump event CPIs, those are authoritative for that
+    transaction; otherwise retain the legacy Program data log decoder.
+    """
+    meta = transaction.get("meta") or {}
+    message = ((transaction.get("transaction") or {}).get("message") or {})
+    account_keys = []
+    for item in message.get("accountKeys") or []:
+        if isinstance(item, str):
+            account_keys.append(item)
+        elif isinstance(item, dict):
+            account_keys.append(str(item.get("pubkey") or ""))
+    loaded = meta.get("loadedAddresses") or {}
+    account_keys.extend(str(value) for value in loaded.get("writable") or [])
+    account_keys.extend(str(value) for value in loaded.get("readonly") or [])
+
+    cpi_events = []
+    groups = sorted(
+        meta.get("innerInstructions") or [],
+        key=lambda group: int(group.get("index") or 0),
+    )
+    for group in groups:
+        for instruction in group.get("instructions") or []:
+            program_id = instruction.get("programId")
+            if program_id is None:
+                program_index = instruction.get("programIdIndex")
+                if program_index is not None:
+                    try:
+                        program_index = int(program_index)
+                    except (TypeError, ValueError):
+                        program_index = -1
+                    if 0 <= program_index < len(account_keys):
+                        program_id = account_keys[program_index]
+            if program_id != PUMP_PROGRAM_ID:
+                continue
+            encoded = instruction.get("data") or ""
+            try:
+                raw = base58.b58decode(encoded)
+            except Exception:
+                continue
+            if len(raw) < 16 or raw[:8] != ANCHOR_EVENT_IX_TAG:
+                continue
+            event_raw = raw[8:]
+            discriminator = event_raw[:8]
+            if discriminator == TRADE_EVENT_DISC:
+                event = decode_trade(event_raw)
+                kind = "trade"
+            elif discriminator == CREATE_EVENT_DISC:
+                event = decode_create(event_raw)
+                kind = "create"
+            elif discriminator == COMPLETE_EVENT_DISC:
+                event = decode_complete(event_raw)
+                kind = "complete"
+            else:
+                continue
+            if event:
+                cpi_events.append((kind, event))
+
+    return cpi_events if cpi_events else events_from_logs(meta.get("logMessages") or [])
 
 
 def spot_quote_per_token(vq: int, vt: int, quote_decimals: int = 9) -> float:
