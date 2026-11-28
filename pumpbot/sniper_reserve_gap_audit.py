@@ -1,0 +1,259 @@
+"""Targeted confirmed-block audit for the two unresolved event-simulator reserve gaps.
+
+This is a read-only Helius getBlock audit. It never submits transactions.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from collections import defaultdict
+
+from pumpbot.curve_replay import validate_observed_transition
+from pumpbot.events import events_from_logs
+from pumpbot.slot_order import fetch_confirmed_block, rows_from_block
+
+GAPS = [
+    {
+        "run": "run15",
+        "symbol": "FROG",
+        "mint": "9VfNW5e5uSFU1arqptzQAi9BHJknAFFB8ZTihDHBpump",
+        "slot": 474668102,
+        "previous_signature": "ZjF3fZk6vDVoeZNTLn5G6TAnTy2csJg8ouQPYT2kS2eqsxcLX4SkD6ECA9YnDJsMhcmeBeeQx1ntquNt7QWDAtZ",
+        "next_signature": "FRxAcnQzNbEMVNoZBtBFVT2n1sJa7Ef7vSq4vZFXwGQPTEQgY9h6TtujqHdwFsSUVtkquYrHwqcNsMF8hgVifWK",
+        "previous_observation_sequence": 45175,
+        "next_observation_sequence": 45176,
+    },
+    {
+        "run": "run17",
+        "symbol": "LEANSOL",
+        "mint": "83pohRaaQtTFzY9p1D6rYhmJnr5knE5MkLvZU1EUpump",
+        "slot": 474986380,
+        "previous_signature": "5FqtVpx6MmhNznPZjgg5EYogaqhQagoJBcmGhydaETsNcZaHzCmo3iRMNPcbJosVT68ZTXkwZRWvM218TwLrEKgu",
+        "next_signature": "61SJaXiq59u2nBYV3XJJTSZVDGRTDCQsQDG9PQ55U8NruakrgY6oiL7NozWgUb1kJn31yMxRmBVhiPsPh7FS89qf",
+        "previous_observation_sequence": 114935,
+        "next_observation_sequence": 114936,
+    },
+]
+
+
+def _account_key_strings(transaction: dict) -> set[str]:
+    message = ((transaction.get("transaction") or {}).get("message") or {})
+    keys = set()
+    for item in message.get("accountKeys") or []:
+        if isinstance(item, str):
+            keys.add(item)
+        elif isinstance(item, dict) and item.get("pubkey"):
+            keys.add(str(item["pubkey"]))
+    return keys
+
+
+def audit_block(block: dict, case: dict) -> dict:
+    """Compare observed boundary signatures with confirmed canonical target-mint events."""
+    mint = case["mint"]
+    slot = int(case["slot"])
+    rows, summary = rows_from_block(block, slot, {mint}, {})
+    rows.sort(key=lambda row: (
+        int(row.get("block_transaction_index") or 0),
+        int(row.get("block_event_index") or 0),
+    ))
+    by_signature: dict[str, list[dict]] = defaultdict(list)
+    for row in rows:
+        by_signature[str(row.get("signature") or "")].append(row)
+
+    previous_indices = [
+        int(row["block_transaction_index"]) for row in rows
+        if row.get("signature") == case["previous_signature"]
+    ]
+    next_indices = [
+        int(row["block_transaction_index"]) for row in rows
+        if row.get("signature") == case["next_signature"]
+    ]
+    previous_index = min(previous_indices) if previous_indices else None
+    next_index = min(next_indices) if next_indices else None
+
+    transactions = []
+    missing_log_indices = []
+    unparsed_mint_transactions = []
+    for index, transaction in enumerate(block.get("transactions") or []):
+        tx = transaction.get("transaction") or {}
+        signatures = tx.get("signatures") or []
+        signature = signatures[0] if signatures else None
+        meta = transaction.get("meta") or {}
+        logs = meta.get("logMessages") or []
+        keys = _account_key_strings(transaction)
+        decoded = events_from_logs(logs)
+        target_events = [
+            {"kind": kind, **event}
+            for kind, event in decoded if event.get("mint") == mint
+        ]
+        mentions_mint = mint in keys or any(mint in line for line in logs)
+        if not logs:
+            missing_log_indices.append(index)
+        if mentions_mint and not target_events:
+            unparsed_mint_transactions.append({
+                "transaction_index": index,
+                "signature": signature,
+                "account_key_mentions_mint": mint in keys,
+                "log_mentions_mint": any(mint in line for line in logs),
+                "log_count": len(logs),
+                "program_invoke_lines": [
+                    line for line in logs if " invoke [" in line
+                ][:20],
+                "program_data_prefixes": [
+                    line[:100] for line in logs if line.startswith("Program data: ")
+                ][:20],
+                "meta_error": meta.get("err"),
+            })
+        if (
+            (previous_index is not None and next_index is not None
+             and previous_index - 2 <= index <= next_index + 2)
+            or mentions_mint or target_events
+        ):
+            transactions.append({
+                "transaction_index": index,
+                "signature": signature,
+                "log_count": len(logs),
+                "mentions_target_mint": mentions_mint,
+                "target_event_count": len(target_events),
+                "target_events": target_events,
+                "meta_error": meta.get("err"),
+            })
+
+    continuity = []
+    for previous, current in zip(rows, rows[1:]):
+        check = validate_observed_transition(previous, current)
+        continuity.append({
+            "from_signature": previous.get("signature"),
+            "from_transaction_index": previous.get("block_transaction_index"),
+            "to_signature": current.get("signature"),
+            "to_transaction_index": current.get("block_transaction_index"),
+            "ok": bool(check.get("ok")),
+            "reason": check.get("reason"),
+            "relative_error": check.get("relative_error"),
+        })
+
+    return {
+        "run": case["run"],
+        "symbol": case["symbol"],
+        "mint": mint,
+        "slot": slot,
+        "block_time": block.get("blockTime"),
+        "parent_slot": block.get("parentSlot"),
+        "block_transaction_count": summary["block_transactions"],
+        "transactions_without_logs": summary["transactions_without_logs"],
+        "transactions_without_logs_near_gap": [
+            index for index in missing_log_indices
+            if previous_index is not None and next_index is not None
+            and previous_index < index < next_index
+        ],
+        "observed_previous_signature": case["previous_signature"],
+        "observed_next_signature": case["next_signature"],
+        "previous_signature_confirmed_index": previous_index,
+        "next_signature_confirmed_index": next_index,
+        "both_boundary_signatures_confirmed": previous_index is not None and next_index is not None,
+        "confirmed_target_trade_event_count": len(rows),
+        "confirmed_target_trade_events": rows,
+        "target_mint_transactions_without_decoded_trade_event": unparsed_mint_transactions,
+        "relevant_transactions": transactions,
+        "canonical_reserve_continuity": continuity,
+        "canonical_path_continuous": all(edge["ok"] for edge in continuity),
+        "conclusion": (
+            "canonical_events_reconstruct_continuous_path"
+            if rows and all(edge["ok"] for edge in continuity)
+            else "canonical_path_still_has_gap_or_boundary_signature_missing"
+        ),
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out", default="./report")
+    parser.add_argument("--delay", type=float, default=0.15)
+    args = parser.parse_args()
+    api_key = os.environ.get("HELIUS_API_KEY", "").strip()
+    if not api_key:
+        raise SystemExit("HELIUS_API_KEY is required for confirmed-block gap audit")
+
+    results = []
+    for case in GAPS:
+        try:
+            block = fetch_confirmed_block(
+                int(case["slot"]), api_key, delay_seconds=max(0.0, args.delay)
+            )
+            results.append(audit_block(block, case))
+        except Exception as exc:
+            results.append({
+                "run": case["run"], "symbol": case["symbol"],
+                "mint": case["mint"], "slot": case["slot"],
+                "audit_error": f"{type(exc).__name__}: {exc}",
+                "conclusion": "confirmed_block_unavailable",
+            })
+
+    os.makedirs(args.out, exist_ok=True)
+    json_path = os.path.join(args.out, "sniper_unresolved_reserve_gap_audit.json")
+    with open(json_path, "w", encoding="utf-8") as handle:
+        json.dump({"model": "confirmed-block targeted reserve-gap audit",
+                   "read_only": True, "results": results}, handle, indent=2)
+
+    lines = [
+        "# Sniper unresolved reserve-gap audit", "",
+        "> Read-only confirmed-block reconstruction. No strategy or live execution changes.", "",
+        "| Session | Mint | Slot | Boundary signatures confirmed | Canonical target events | Continuous? | Conclusion |",
+        "|---|---|---:|---|---:|---|---|",
+    ]
+    for result in results:
+        lines.append(
+            f"| {result['run']} | {result['symbol']} | {result['slot']} | "
+            f"{result.get('both_boundary_signatures_confirmed', False)} | "
+            f"{result.get('confirmed_target_trade_event_count', 0)} | "
+            f"{result.get('canonical_path_continuous', False)} | "
+            f"{result['conclusion']} |"
+        )
+    for result in results:
+        lines += ["", f"## {result['run']} — {result['symbol']}", ""]
+        if result.get("audit_error"):
+            lines.append(f"- Audit error: {result['audit_error']}")
+            continue
+        lines += [
+            f"- Confirmed block transactions: {result['block_transaction_count']}",
+            f"- Transactions without logs in block: {result['transactions_without_logs']}",
+            f"- Transactions without logs between boundary indices: {result['transactions_without_logs_near_gap']}",
+            f"- Previous boundary signature index: {result['previous_signature_confirmed_index']}",
+            f"- Next boundary signature index: {result['next_signature_confirmed_index']}",
+            f"- Target-mint account transactions without decoded trade events: {len(result['target_mint_transactions_without_decoded_trade_event'])}",
+            "",
+            "### Canonical target-mint events",
+            "",
+        ]
+        for row in result["confirmed_target_trade_events"]:
+            lines.append(
+                f"- tx#{row['block_transaction_index']} {row['signature']} "
+                f"{row['side']} SOL={row.get('sol_amount_raw')} "
+                f"tokens={row.get('token_amount_raw')} "
+                f"virtual SOL={row.get('virtual_sol_reserves_raw')} "
+                f"virtual tokens={row.get('virtual_token_reserves_raw')}"
+            )
+        lines += ["", "### Reserve continuity", ""]
+        for edge in result["canonical_reserve_continuity"]:
+            lines.append(
+                f"- tx#{edge['from_transaction_index']} → tx#{edge['to_transaction_index']}: "
+                f"{'continuous' if edge['ok'] else 'GAP: ' + str(edge['reason'])} "
+                f"(relative error={edge['relative_error']})"
+            )
+        lines += ["", "### Target-mint transactions without decoded trade events", ""]
+        for row in result["target_mint_transactions_without_decoded_trade_event"]:
+            lines.append(
+                f"- tx#{row['transaction_index']} {row['signature']} "
+                f"logs={row['log_count']} account_key_mentions_mint={row['account_key_mentions_mint']} "
+                f"meta_error={row['meta_error']}"
+            )
+        if not result["target_mint_transactions_without_decoded_trade_event"]:
+            lines.append("- None found.")
+    with open(os.path.join(args.out, "sniper_unresolved_reserve_gap_audit.md"),
+              "w", encoding="utf-8") as handle:
+        handle.write("\n".join(lines) + "\n")
+
+
+if __name__ == "__main__":
+    main()
