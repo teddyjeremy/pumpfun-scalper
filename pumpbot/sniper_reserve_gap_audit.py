@@ -10,7 +10,18 @@ import os
 
 from pumpbot.curve_replay import validate_observed_transition
 from pumpbot.events import events_from_logs
+from solders.pubkey import Pubkey
 from pumpbot.slot_order import fetch_confirmed_block, rows_from_block
+
+PUMP_PROGRAM_ID = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+
+
+def _bonding_curve_address(mint: str) -> str:
+    program = Pubkey.from_string(PUMP_PROGRAM_ID)
+    mint_key = Pubkey.from_string(mint)
+    curve, _ = Pubkey.find_program_address([b"bonding-curve", bytes(mint_key)], program)
+    return str(curve)
+
 
 GAPS = [
     {
@@ -19,7 +30,7 @@ GAPS = [
         "mint": "9VfNW5e5uSFU1arqptzQAi9BHJknAFFB8ZTihDHBpump",
         "slot": 474668102,
         "previous_signature": "ZjF3fZk6vDVoeZNTLn5G6TAnTy2csJg8ouQPYT2kS2eqsxcLX4SkD6ECA9YnDJsMhcmeBeeQx1ntquNt7QWDAtZ",
-        "next_signature": "FRxAcnQzNbEMVNoZBtBFVT2n1sJa7Ef7vSq4vZFXwGQPTEQgY9h6TtujqHdwFsSUVtkquYrHwqcNsMF8hgVifWK",
+        "next_signature": "FRxAcnQzNbEMVNoZBtBFVT2n1sJa7Ef7vSq4vZFXwGQPTEQg9Yh6TtujqHdwFsSUVtkquYrHwqcNsMF8hgVifWK",
         "previous_observation_sequence": 45175,
         "next_observation_sequence": 45176,
     },
@@ -54,6 +65,7 @@ def _account_key_strings(transaction: dict) -> set[str]:
 def audit_block(block: dict, case: dict) -> dict:
     """Compare observed boundary signatures with confirmed canonical target-mint events."""
     mint = case["mint"]
+    curve_address = _bonding_curve_address(mint)
     slot = int(case["slot"])
     rows, summary = rows_from_block(block, slot, {mint}, {})
     rows.sort(key=lambda row: (
@@ -84,13 +96,16 @@ def audit_block(block: dict, case: dict) -> dict:
             for kind, event in decoded if event.get("mint") == mint
         ]
         mentions_mint = mint in keys or any(mint in line for line in logs)
+        mentions_curve = curve_address in keys
+        mentions_target_accounts = mentions_mint or mentions_curve
         if not logs:
             missing_log_indices.append(index)
-        if mentions_mint and not target_events:
+        if mentions_target_accounts and not target_events:
             unparsed_mint_transactions.append({
                 "transaction_index": index,
                 "signature": signature,
                 "account_key_mentions_mint": mint in keys,
+                "account_key_mentions_bonding_curve": mentions_curve,
                 "log_mentions_mint": any(mint in line for line in logs),
                 "log_count": len(logs),
                 "program_invoke_lines": [
@@ -104,14 +119,18 @@ def audit_block(block: dict, case: dict) -> dict:
         if (
             (previous_index is not None and next_index is not None
              and previous_index - 2 <= index <= next_index + 2)
-            or mentions_mint or target_events
+            or mentions_target_accounts or target_events
         ):
             transactions.append({
                 "transaction_index": index,
                 "signature": signature,
                 "log_count": len(logs),
                 "mentions_target_mint": mentions_mint,
+                "mentions_bonding_curve": mentions_curve,
                 "target_event_count": len(target_events),
+                "program_invoke_lines": [
+                    line for line in logs if " invoke [" in line
+                ][:20],
                 "target_events": target_events,
                 "meta_error": meta.get("err"),
             })
@@ -133,6 +152,7 @@ def audit_block(block: dict, case: dict) -> dict:
         "run": case["run"],
         "symbol": case["symbol"],
         "mint": mint,
+        "bonding_curve": curve_address,
         "slot": slot,
         "block_time": block.get("blockTime"),
         "parent_slot": block.get("parentSlot"),
@@ -231,7 +251,7 @@ def main() -> None:
             f"- Transactions without logs between boundary indices: {result['transactions_without_logs_near_gap']}",
             f"- Previous boundary signature index: {result['previous_signature_confirmed_index']}",
             f"- Next boundary signature index: {result['next_signature_confirmed_index']}",
-            f"- Target-mint account transactions without decoded trade events: {len(result['target_mint_transactions_without_decoded_trade_event'])}",
+            f"- Mint/curve account transactions without decoded trade events: {len(result['target_mint_transactions_without_decoded_trade_event'])}",
             "",
             "### Canonical target-mint events",
             "",
@@ -255,7 +275,8 @@ def main() -> None:
         for row in result["target_mint_transactions_without_decoded_trade_event"]:
             lines.append(
                 f"- tx#{row['transaction_index']} {row['signature']} "
-                f"logs={row['log_count']} account_key_mentions_mint={row['account_key_mentions_mint']} "
+                f"logs={row['log_count']} mint_account={row['account_key_mentions_mint']} "
+                f"bonding_curve_account={row['account_key_mentions_bonding_curve']} "
                 f"meta_error={row['meta_error']}"
             )
         if not result["target_mint_transactions_without_decoded_trade_event"]:
