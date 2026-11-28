@@ -103,7 +103,7 @@ def test_rows_from_block_keeps_transaction_and_inner_event_order():
             "meta": {"logMessages": ["ignored"]},
         }]
     }
-    with patch("pumpbot.slot_order.events_from_logs", return_value=[("trade", fake_event), ("trade", fake_event)]):
+    with patch("pumpbot.slot_order.events_from_transaction", return_value=[("trade", fake_event), ("trade", fake_event)]):
         rows, summary = rows_from_block(
             block, 50, {mint}, {mint: {"symbol": "TEST", "created_at": 90}}
         )
