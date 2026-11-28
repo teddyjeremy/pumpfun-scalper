@@ -693,3 +693,33 @@ The last valid liquidation quotes (~$0.50818 and ~$0.47625) are stale diagnostic
 The pooled P&L is highly concentrated: the Run 17 Anthropic winner (+$1.153457) contributes most of the gain. Excluding it, the other 12 closed trades total only +$0.161651 (3W/9L, PF ~1.338). Run 16 alone is negative. This is not proof of a robust edge and does not justify live promotion.
 
 The workflow run and downloadable output artifact are linked in the detailed report. This simulator improves the historical execution model, but actual signing, RPC submission, leader inclusion, priority fees and failed transaction outcomes remain unmeasured.
+
+
+## 15. Execution-model audit and unresolved reserve-gap follow-up (2026-11-28)
+
+Detailed report: [SNIPER_EXECUTION_MODEL_AUDIT_2026-11-28.md](SNIPER_EXECUTION_MODEL_AUDIT_2026-11-28.md)
+
+No previous strategy experiment was repeated. The follow-up audited the merged event-driven simulator, candidate timeline chronology, callback feed delay, and the two unresolved open-position reserve gaps.
+
+### Chronology and delay evidence
+
+- Across selected candidate-mint streams in Runs 15, 16 and 17 there were zero duplicate observation sequences, zero callback-time regressions and zero slot regressions.
+- Raw transaction datasets contain 4, 2 and 3 duplicate sequence values across all mints respectively, but none inside the selected candidate-mint streams.
+- Approximate median feed latency from integer-second transaction timestamp to callback was 0.877s, 0.969s and 0.958s for Runs 15, 16 and 17. Timestamp precision is only one second, so these are not millisecond-accurate.
+- Median candidate-to-eligible-later-slot event delays in the event simulator were 0.973s, 0.666s and 0.833s. These are observed event delays, not measured signed transaction inclusion.
+
+### Gap evidence
+
+- FROG / Run 15: slot 474668102, observation sequences 45175→45176. The previous canonical slot-order workflow did not fetch this slot because it only scanned prior closed latency-lane trade windows, not this later event-driven open position.
+- LEANSOL / Run 17: slot 474986380, observation sequences 114935→114936, canonical transaction indices 139→142. This slot was already fetched and produced 13 decoded target-mint events across the target set, but the report did not retain per-index details to explain the LEANSOL reserve jump.
+- A new targeted confirmed-block audit is added for exactly these two slots. It checks boundary signatures, target-mint account mentions, transactions without logs, decoded target trade events and canonical reserve continuity. No gap is interpolated or treated as a fill.
+
+### Simulator corrections
+
+- Candidate-mint timeline now rejects observation-time and slot regressions against observation_sequence.
+- Invalid liquidation marks now produce unavailable equity rather than silently returning cash alone (which could erase the open inventory value).
+- Regression tests cover both corrections and the targeted audit's missing-event handling.
+
+### Strategy decision
+
+Keep the existing candidate, >=1 SOL gate, one-position policy, stake, TP/SL and time cap unchanged. No further broad parameter sweep is justified. Remain paper-only. The targeted block audit must be reviewed before any curve-path logic is changed. Genuine execution realism still requires forward telemetry for decision, serialization, RPC send/acknowledgement, signature status, confirmed slot and failure reason; the historical feed data cannot provide that.
