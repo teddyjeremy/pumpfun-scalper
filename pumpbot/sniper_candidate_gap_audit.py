@@ -745,6 +745,25 @@ def main() -> None:
                             f"vToken={event.get('virtual_token_reserves')}, "
                             f"meta_error={tx.get('meta_error')}"
                         )
+                    if tx.get("instruction_event_count_delta"):
+                        lines.append(
+                            f"  - Instruction/event mismatch: buy/sell instruction logs="
+                            f"{tx['trade_instruction_log_count']}, decoded trade events="
+                            f"{tx['decoded_trade_event_count']}, "
+                            f"delta={tx['instruction_event_count_delta']}"
+                        )
+                    for diagnostic in tx.get("program_data_diagnostics", []):
+                        lines.append(
+                            f"  - Program data #{diagnostic['line_index']}: "
+                            f"discriminator={diagnostic.get('discriminator_hex')}, "
+                            f"known_kind={diagnostic.get('known_event_kind')}, "
+                            f"payload_bytes={diagnostic.get('payload_length')}, "
+                            f"prefix={diagnostic.get('base64_prefix')}"
+                        )
+                    if tx.get("instruction_event_count_delta"):
+                        lines.extend(
+                            f"  - Trace: {line}" for line in tx.get("relevant_log_trace", [])
+                        )
             lines.append(
                 f"- Slot {slot['slot']}: transaction order matches={slot['same_transaction_order']}; "
                 f"target events match={slot['same_target_events']}; "
