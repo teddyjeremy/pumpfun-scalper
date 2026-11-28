@@ -21,7 +21,7 @@ def test_load_extra_targets_merges_candidate_and_open_position_audits(tmp_path):
         ]
     }), encoding="utf-8")
 
-    result = _load_extra_targets("run17", str(candidate), str(open_positions))
+    result = _load_extra_targets("run17", [str(candidate)], str(open_positions))
     assert result == {101: {"CandidateMint"}, 102: {"CandidateMint", "OpenMint"}}
 
 
@@ -34,7 +34,7 @@ def test_load_extra_targets_expands_older_boundary_reports(tmp_path):
         ]
     }), encoding="utf-8")
 
-    assert _load_extra_targets("run15", str(path)) == {
+    assert _load_extra_targets("run15", [str(path)]) == {
         100: {"MintA"}, 101: {"MintA"}, 102: {"MintA"}
     }
 
