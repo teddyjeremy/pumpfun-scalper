@@ -9,23 +9,46 @@ import os
 from pumpbot.slot_order import reconstruct_slot_order
 
 
-def load_candidate_gap_targets(audit_json_path: str, run_name: str) -> dict[int, set[str]]:
-    """Expand each audited first-failure edge into exact mint/slot targets."""
-    with open(audit_json_path, encoding="utf-8") as handle:
-        audit = json.load(handle)
+def _load_extra_targets(
+    run_name: str,
+    candidate_audit_json_path: str | None = None,
+    open_position_audit_json_path: str | None = None,
+) -> dict[int, set[str]]:
+    """Merge exact mint/slot pairs from candidate-gap and open-position audits."""
     targets: dict[int, set[str]] = {}
-    for case in audit.get("results", []):
-        if case.get("run") != run_name or case.get("derivation_error"):
-            continue
-        mint = str(case.get("mint") or "")
-        if not mint:
-            continue
-        first_slot = min(int(case["previous_slot"]), int(case["next_slot"]))
-        last_slot = max(int(case["previous_slot"]), int(case["next_slot"]))
-        for slot in range(first_slot, last_slot + 1):
-            targets.setdefault(slot, set()).add(mint)
-    return targets
 
+    if candidate_audit_json_path:
+        with open(candidate_audit_json_path, encoding="utf-8") as handle:
+            audit = json.load(handle)
+        for case in audit.get("results", []):
+            if case.get("run") != run_name or case.get("derivation_error"):
+                continue
+            mint = str(case.get("mint") or "")
+            if not mint:
+                continue
+            slots = {
+                int(item["slot"]) for item in case.get("slots", [])
+                if item.get("slot") is not None
+            }
+            if not slots and case.get("previous_slot") is not None and case.get("next_slot") is not None:
+                first_slot = min(int(case["previous_slot"]), int(case["next_slot"]))
+                last_slot = max(int(case["previous_slot"]), int(case["next_slot"]))
+                slots.update(range(first_slot, last_slot + 1))
+            for slot in slots:
+                targets.setdefault(slot, set()).add(mint)
+
+    if open_position_audit_json_path:
+        with open(open_position_audit_json_path, encoding="utf-8") as handle:
+            audit = json.load(handle)
+        for case in audit.get("results", []):
+            if case.get("run") != run_name:
+                continue
+            mint = str(case.get("mint") or "")
+            slot = case.get("slot")
+            if mint and slot is not None:
+                targets.setdefault(int(slot), set()).add(mint)
+
+    return targets
 
 def main():
     parser = argparse.ArgumentParser()
@@ -34,7 +57,9 @@ def main():
     parser.add_argument("--delay", type=float, default=0.15,
                         help="Seconds between confirmed-block RPC requests")
     parser.add_argument("--candidate-gap-audit-json",
-                        help="Prior confirmed-block candidate-gap report used to add exact mint/slot targets")
+                        help="Confirmed-block candidate-gap report used to add exact mint/slot targets")
+    parser.add_argument("--open-position-audit-json",
+                        help="Confirmed-block open-position report used to add exact mint/slot targets")
     parser.add_argument("--run-name", choices=("run15", "run16", "run17"),
                         help="Session name to select from the candidate-gap report")
     args = parser.parse_args()
@@ -42,11 +67,13 @@ def main():
     if not api_key:
         raise SystemExit("HELIUS_API_KEY is required for canonical slot-order reconstruction")
     extra_targets_by_slot = {}
-    if args.candidate_gap_audit_json:
+    if args.candidate_gap_audit_json or args.open_position_audit_json:
         if not args.run_name:
-            parser.error("--run-name is required with --candidate-gap-audit-json")
-        extra_targets_by_slot = load_candidate_gap_targets(
-            args.candidate_gap_audit_json, args.run_name
+            parser.error("--run-name is required with audit JSON inputs")
+        extra_targets_by_slot = _load_extra_targets(
+            args.run_name,
+            args.candidate_gap_audit_json,
+            args.open_position_audit_json,
         )
     report = reconstruct_slot_order(
         args.data_dir, args.out, api_key, delay_seconds=max(0.0, args.delay),
