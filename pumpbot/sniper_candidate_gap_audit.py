@@ -1,0 +1,379 @@
+"""Independent confirmed-block audit of candidate-entry reserve-gap failures.
+
+Reconstructs the first failing transition using the same pending-entry rules as
+sniper_event_sim, then compares Helius and a separate Solana RPC for the exact
+boundary slot(s). Read-only: it never submits transactions or changes strategy.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+from collections import defaultdict
+
+from pumpbot.curve_replay import read_jsonl, validate_observed_transition
+from pumpbot.slot_order import fetch_confirmed_block, rows_from_block
+from pumpbot.sniper_reserve_gap_audit import (
+    _block_fingerprints,
+    _public_rpc_block,
+)
+
+EVENT_KEYS = (
+    "signature", "block_transaction_index", "block_event_index", "side",
+    "sol_amount_raw", "token_amount_raw",
+    "virtual_sol_reserves_raw", "virtual_token_reserves_raw",
+)
+
+
+def _read_candidates(path: str) -> list[dict]:
+    with open(path, newline="", encoding="utf-8") as handle:
+        return list(csv.DictReader(handle))
+
+
+def derive_first_gap_cases(data_dir: str, candidate_csv: str, run: str,
+                           delay_seconds: float = 0.5) -> list[dict]:
+    """Reproduce only simulator-ledger candidates rejected for entry reserve gaps."""
+    ledger = [
+        row for row in _read_candidates(candidate_csv)
+        if (row.get("reason") or "").startswith("entry_path_invalid:reserve_gap")
+    ]
+    if not ledger:
+        return []
+
+    trades = read_jsonl(os.path.join(data_dir, "sniper_v2_trades_sniper.jsonl"))
+    trade_by_key = {
+        (str(row.get("mint") or ""), int(row.get("entry_sequence") or -1)): row
+        for row in trades
+    }
+    transactions = read_jsonl(os.path.join(data_dir, "sniper_transactions_sniper.jsonl"))
+    tx_by_key = {
+        (str(row.get("mint") or ""), str(row.get("signature") or "")): row
+        for row in transactions
+    }
+    target_mints = {str(row.get("mint") or "") for row in ledger}
+    grouped: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for row in read_jsonl(os.path.join(data_dir, "sniper_tape_block_ordered_sniper.jsonl")):
+        mint, signature = str(row.get("mint") or ""), str(row.get("signature") or "")
+        if mint in target_mints and signature and row.get("quote_mint") == "SOL":
+            grouped[(mint, signature)].append(row)
+
+    timelines: dict[str, list[dict]] = defaultdict(list)
+    for (mint, signature), rows in grouped.items():
+        tx = tx_by_key.get((mint, signature))
+        if not tx or tx.get("observation_sequence") is None:
+            continue
+        rows.sort(key=lambda item: (
+            item.get("block_event_index") is None,
+            item.get("block_event_index") if item.get("block_event_index") is not None else 0,
+        ))
+        timelines[mint].append({
+            "sequence": int(tx["observation_sequence"]),
+            "observed_at": float(tx.get("observed_at_epoch") or tx.get("timestamp") or 0),
+            "slot": int(tx.get("slot") or rows[-1].get("slot") or 0),
+            "signature": signature,
+            "rows": rows,
+        })
+    for rows in timelines.values():
+        rows.sort(key=lambda item: item["sequence"])
+
+    cases = []
+    for item in ledger:
+        mint = str(item.get("mint") or "")
+        sequence = int(item.get("entry_sequence") or -1)
+        trade = trade_by_key.get((mint, sequence))
+        if not trade or not trade.get("entry_signature"):
+            cases.append({
+                "run": run, "symbol": item.get("symbol"), "mint": mint,
+                "entry_sequence": sequence, "derivation_error": "candidate_trade_not_found",
+            })
+            continue
+        timeline = timelines.get(mint, [])
+        start_index = next(
+            (index for index, event in enumerate(timeline)
+             if event["signature"] == trade["entry_signature"]), None
+        )
+        if start_index is None:
+            cases.append({
+                "run": run, "symbol": item.get("symbol"), "mint": mint,
+                "entry_sequence": sequence, "derivation_error": "entry_signature_not_found_in_tape",
+            })
+            continue
+        start = timeline[start_index]
+        previous = start["rows"][-1]
+        failure = None
+        for event in timeline[start_index + 1:]:
+            for row in event["rows"]:
+                check = validate_observed_transition(previous, row)
+                if not check.get("ok"):
+                    failure = (previous, row, check)
+                    break
+                previous = row
+            if failure:
+                break
+            # Match sniper_event_sim pending-entry fill boundary exactly.
+            if (event["slot"] > start["slot"]
+                    and event["observed_at"] >= start["observed_at"] + delay_seconds):
+                break
+        if not failure:
+            cases.append({
+                "run": run, "symbol": item.get("symbol"), "mint": mint,
+                "entry_sequence": sequence, "derivation_error": "first_gap_not_reproduced",
+            })
+            continue
+        previous, current, check = failure
+        cases.append({
+            "run": run,
+            "symbol": item.get("symbol"),
+            "mint": mint,
+            "entry_sequence": sequence,
+            "entry_signature": trade["entry_signature"],
+            "previous_slot": int(previous["slot"]),
+            "next_slot": int(current["slot"]),
+            "previous_signature": previous["signature"],
+            "next_signature": current["signature"],
+            "reserve_match": bool(check.get("reserve_match")),
+            "relative_error": check.get("relative_error"),
+        })
+    return cases
+
+
+def _event_key(row: dict) -> tuple:
+    return tuple(row.get(key) for key in EVENT_KEYS)
+
+
+def _path_between(rows: list[dict], previous_signature: str,
+                  next_signature: str) -> dict:
+    ordered = sorted(rows, key=lambda row: (
+        int(row.get("slot") or 0),
+        int(row.get("block_transaction_index") or 0),
+        int(row.get("block_event_index") or 0),
+    ))
+    previous_indices = [
+        index for index, row in enumerate(ordered)
+        if row.get("signature") == previous_signature
+    ]
+    next_indices = [
+        index for index, row in enumerate(ordered)
+        if row.get("signature") == next_signature
+    ]
+    if not previous_indices or not next_indices:
+        return {
+            "continuous": False,
+            "previous_boundary_found": bool(previous_indices),
+            "next_boundary_found": bool(next_indices),
+            "gap_edges": [],
+        }
+    left, right = max(previous_indices), min(next_indices)
+    if left >= right:
+        return {
+            "continuous": False,
+            "previous_boundary_found": True,
+            "next_boundary_found": True,
+            "gap_edges": [{"reason": "canonical_boundary_order_reversed"}],
+        }
+    segment = ordered[left:right + 1]
+    gaps = []
+    for previous, current in zip(segment, segment[1:]):
+        check = validate_observed_transition(previous, current)
+        if not check.get("ok"):
+            gaps.append({
+                "from_signature": previous.get("signature"),
+                "to_signature": current.get("signature"),
+                "from_slot": previous.get("slot"),
+                "to_slot": current.get("slot"),
+                "reason": check.get("reason"),
+                "relative_error": check.get("relative_error"),
+                "reserve_match": check.get("reserve_match"),
+            })
+    return {
+        "continuous": not gaps,
+        "previous_boundary_found": True,
+        "next_boundary_found": True,
+        "gap_edges": gaps,
+        "event_count_in_boundary_path": len(segment),
+    }
+
+
+def audit_candidate_case(case: dict, api_key: str, public_rpc: str,
+                         block_cache: dict, delay_seconds: float = 0.15) -> dict:
+    if case.get("derivation_error"):
+        return {**case, "conclusion": case["derivation_error"]}
+    mint = case["mint"]
+    first_slot, last_slot = sorted((int(case["previous_slot"]), int(case["next_slot"])))
+    if last_slot - first_slot > 32:
+        return {**case, "conclusion": "slot_span_exceeds_audit_safety_limit"}
+    slots = list(range(first_slot, last_slot + 1))
+    helius_rows, public_rows = [], []
+    slot_results = []
+    for slot in slots:
+        cache_key = (slot, "helius")
+        if cache_key not in block_cache:
+            block_cache[cache_key] = fetch_confirmed_block(
+                slot, api_key, delay_seconds=delay_seconds
+            )
+        helius_block = block_cache[cache_key]
+        public_key = (slot, "public")
+        if public_key not in block_cache:
+            block_cache[public_key] = _public_rpc_block(slot, public_rpc)
+        public_block = block_cache[public_key]
+
+        launches = {mint: {"symbol": case.get("symbol") or mint[:8]}}
+        h_rows, _ = rows_from_block(helius_block, slot, {mint}, launches)
+        p_rows, _ = rows_from_block(public_block, slot, {mint}, launches)
+        helius_rows.extend(h_rows)
+        public_rows.extend(p_rows)
+        h_fp = _block_fingerprints(helius_block, {"mint": mint, "slot": slot})
+        p_fp = _block_fingerprints(public_block, {"mint": mint, "slot": slot})
+        slot_results.append({
+            "slot": slot,
+            "helius_transaction_count": h_fp["transaction_count"],
+            "public_transaction_count": p_fp["transaction_count"],
+            "same_transaction_order": (
+                h_fp["signature_order_sha256"] == p_fp["signature_order_sha256"]
+            ),
+            "helius_target_event_count": len(h_rows),
+            "public_target_event_count": len(p_rows),
+            "same_target_events": [_event_key(x) for x in h_rows] == [_event_key(x) for x in p_rows],
+            "helius_events": h_rows,
+            "public_events": p_rows,
+        })
+
+    helius_path = _path_between(
+        helius_rows, case["previous_signature"], case["next_signature"]
+    )
+    public_path = _path_between(
+        public_rows, case["previous_signature"], case["next_signature"]
+    )
+    helius_keys = {_event_key(row) for row in helius_rows}
+    public_keys = {_event_key(row) for row in public_rows}
+    only_helius = [row for row in helius_rows if _event_key(row) not in public_keys]
+    only_public = [row for row in public_rows if _event_key(row) not in helius_keys]
+
+    if public_path["continuous"] and only_public:
+        conclusion = "independent_rpc_adds_events_and_reconstructs_continuous_path"
+    elif public_path["continuous"] and not only_public:
+        conclusion = "both_sources_reconstruct_continuous_path"
+    elif not public_path["continuous"] and not only_public and not only_helius:
+        conclusion = "both_sources_agree_path_remains_discontinuous"
+    elif only_public or only_helius:
+        conclusion = "rpc_sources_disagree_path_requires_manual_review"
+    else:
+        conclusion = "independent_path_unresolved"
+
+    return {
+        **case,
+        "slots": slot_results,
+        "helius_boundary_path": helius_path,
+        "public_rpc_boundary_path": public_path,
+        "events_only_in_helius": only_helius,
+        "events_only_in_public_rpc": only_public,
+        "conclusion": conclusion,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--run15-data", required=True)
+    parser.add_argument("--run17-data", required=True)
+    parser.add_argument("--run15-candidates", required=True)
+    parser.add_argument("--run17-candidates", required=True)
+    parser.add_argument("--out", default="./report")
+    parser.add_argument("--delay", type=float, default=0.15)
+    parser.add_argument("--entry-delay", type=float, default=0.5)
+    args = parser.parse_args()
+    api_key = os.environ.get("HELIUS_API_KEY", "").strip()
+    if not api_key:
+        raise SystemExit("HELIUS_API_KEY is required for confirmed-block gap audit")
+    public_rpc = os.environ.get(
+        "SOLANA_PUBLIC_RPC_URL", "https://api.mainnet-beta.solana.com"
+    )
+
+    cases = (
+        derive_first_gap_cases(args.run15_data, args.run15_candidates, "run15", args.entry_delay)
+        + derive_first_gap_cases(args.run17_data, args.run17_candidates, "run17", args.entry_delay)
+    )
+    block_cache = {}
+    results = []
+    for case in cases:
+        try:
+            results.append(audit_candidate_case(
+                case, api_key, public_rpc, block_cache, args.delay
+            ))
+        except Exception as exc:
+            results.append({
+                **case,
+                "audit_error": f"{type(exc).__name__}: {exc}",
+                "conclusion": "confirmed_block_unavailable",
+            })
+
+    os.makedirs(args.out, exist_ok=True)
+    with open(os.path.join(args.out, "sniper_candidate_entry_gap_audit.json"),
+              "w", encoding="utf-8") as handle:
+        json.dump({
+            "model": "candidate entry first-failure confirmed-block audit",
+            "read_only": True,
+            "candidate_gap_count": len(cases),
+            "audited_case_count": len(results),
+            "unique_block_count": len({
+                slot for case in cases if not case.get("derivation_error")
+                for slot in range(min(case["previous_slot"], case["next_slot"]), max(case["previous_slot"], case["next_slot"]) + 1)
+            }),
+            "results": results,
+        }, handle, indent=2)
+
+    lines = [
+        "# Sniper candidate-entry reserve-gap audit", "",
+        "> First failing entry-pending transition only; confirmed-block comparison; read-only.", "",
+        "| Run | Symbol | Mint | Boundary slots | Helius path continuous | Public RPC path continuous | Events only public | Conclusion |",
+        "|---|---|---|---|---:|---:|---:|---|",
+    ]
+    for row in results:
+        lines.append(
+            f"| {row.get('run')} | {row.get('symbol')} | {row.get('mint')} | "
+            f"{row.get('previous_slot')}→{row.get('next_slot')} | "
+            f"{(row.get('helius_boundary_path') or {}).get('continuous', False)} | "
+            f"{(row.get('public_rpc_boundary_path') or {}).get('continuous', False)} | "
+            f"{len(row.get('events_only_in_public_rpc', []))} | {row.get('conclusion')} |"
+        )
+    for row in results:
+        lines += ["", f"## {row.get('run')} — {row.get('symbol')} ({row.get('mint')})", ""]
+        lines.append(
+            f"- Entry sequence: {row.get('entry_sequence')}; entry signature: {row.get('entry_signature')}"
+        )
+        lines.append(
+            f"- Failed transition: {row.get('previous_signature')} → {row.get('next_signature')}"
+        )
+        lines.append(f"- Original observed relative error: {row.get('relative_error')}")
+        if row.get("audit_error") or row.get("derivation_error"):
+            lines.append(f"- Audit/derivation issue: {row.get('audit_error') or row.get('derivation_error')}")
+            continue
+        lines.append(
+            f"- Helius boundary path: {(row.get('helius_boundary_path') or {}).get('continuous')}; "
+            f"public RPC boundary path: {(row.get('public_rpc_boundary_path') or {}).get('continuous')}"
+        )
+        for slot in row.get("slots", []):
+            lines.append(
+                f"- Slot {slot['slot']}: transaction order matches={slot['same_transaction_order']}; "
+                f"target events match={slot['same_target_events']}; "
+                f"Helius/public target events={slot['helius_target_event_count']}/{slot['public_target_event_count']}"
+            )
+        for event in row.get("events_only_in_public_rpc", []):
+            lines.append(
+                f"- Public-only event: slot {event.get('slot')} tx#{event.get('block_transaction_index')} "
+                f"{event.get('signature')} {event.get('side')} SOL={event.get('sol_amount_raw')} "
+                f"tokens={event.get('token_amount_raw')} virtual SOL={event.get('virtual_sol_reserves_raw')} "
+                f"virtual tokens={event.get('virtual_token_reserves_raw')}"
+            )
+        for edge in (row.get("public_rpc_boundary_path") or {}).get("gap_edges", []):
+            lines.append(
+                f"- Public RPC remaining gap: {edge.get('from_signature')} → {edge.get('to_signature')} "
+                f"({edge.get('reason')}, relative error={edge.get('relative_error')})"
+            )
+    with open(os.path.join(args.out, "sniper_candidate_entry_gap_audit.md"),
+              "w", encoding="utf-8") as handle:
+        handle.write("\n".join(lines) + "\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,82 @@
+import csv
+import json
+
+from pumpbot.sniper_candidate_gap_audit import (
+    _path_between,
+    derive_first_gap_cases,
+)
+
+
+def _write_jsonl(path, rows):
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+
+def _event(signature, slot, v_sol, v_token, side, sol, tokens, event_index=0):
+    return {
+        "mint": "candidate-mint",
+        "signature": signature,
+        "slot": slot,
+        "quote_mint": "SOL",
+        "virtual_sol_reserves_raw": v_sol,
+        "virtual_token_reserves_raw": v_token,
+        "side": side,
+        "sol_amount_raw": sol,
+        "token_amount_raw": tokens,
+        "block_event_index": event_index,
+    }
+
+
+def test_derive_first_gap_uses_simulator_entry_pending_boundary(tmp_path):
+    mint = "candidate-mint"
+    _write_jsonl(tmp_path / "sniper_v2_trades_sniper.jsonl", [{
+        "mint": mint,
+        "entry_sequence": 100,
+        "entry_signature": "entry",
+        "entry_buy_sol": 1.5,
+    }])
+    _write_jsonl(tmp_path / "sniper_transactions_sniper.jsonl", [
+        {"mint": mint, "signature": "entry", "observation_sequence": 100,
+         "observed_at_epoch": 1.0, "slot": 10},
+        {"mint": mint, "signature": "bad", "observation_sequence": 101,
+         "observed_at_epoch": 1.1, "slot": 10},
+    ])
+    _write_jsonl(tmp_path / "sniper_tape_block_ordered_sniper.jsonl", [
+        _event("entry", 10, 110, 918, "buy", 10, 82),
+        # Reserve delta claims 11 SOL for a 10 SOL buy.
+        _event("bad", 10, 121, 838, "buy", 10, 80),
+    ])
+    candidate_csv = tmp_path / "candidates.csv"
+    candidate_csv.write_text(
+        "mint,symbol,entry_sequence,status,reason\n"
+        "candidate-mint,TEST,100,skipped,entry_path_invalid:reserve_gap\n",
+        encoding="utf-8",
+    )
+
+    cases = derive_first_gap_cases(str(tmp_path), str(candidate_csv), "run17")
+    assert len(cases) == 1
+    assert cases[0]["previous_signature"] == "entry"
+    assert cases[0]["next_signature"] == "bad"
+    assert cases[0]["previous_slot"] == 10
+    assert cases[0]["next_slot"] == 10
+    assert cases[0]["reserve_match"] is False
+
+
+def test_path_between_checks_canonical_event_sequence():
+    rows = [
+        _event("entry", 10, 110, 918, "buy", 10, 82),
+        _event("middle", 11, 100, 1018, "sell", 10, 100),
+        _event("exit", 12, 110, 934, "buy", 10, 84),
+    ]
+    result = _path_between(rows, "entry", "exit")
+    assert result["previous_boundary_found"] is True
+    assert result["next_boundary_found"] is True
+    assert result["continuous"] is True
+    assert result["event_count_in_boundary_path"] == 3
+
+
+def test_path_between_reports_missing_boundary():
+    rows = [_event("entry", 10, 100, 1000, "buy", 10, 82)]
+    result = _path_between(rows, "entry", "missing")
+    assert result["continuous"] is False
+    assert result["previous_boundary_found"] is True
+    assert result["next_boundary_found"] is False
