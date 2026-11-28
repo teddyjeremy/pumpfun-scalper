@@ -200,7 +200,10 @@ def audit_candidate_case(case: dict, api_key: str, public_rpc: str,
     if case.get("derivation_error"):
         return {**case, "conclusion": case["derivation_error"]}
     mint = case["mint"]
-    slots = sorted({int(case["previous_slot"]), int(case["next_slot"])})
+    first_slot, last_slot = sorted((int(case["previous_slot"]), int(case["next_slot"])))
+    if last_slot - first_slot > 32:
+        return {**case, "conclusion": "slot_span_exceeds_audit_safety_limit"}
+    slots = list(range(first_slot, last_slot + 1))
     helius_rows, public_rows = [], []
     slot_results = []
     for slot in slots:
@@ -314,7 +317,7 @@ def main() -> None:
             "audited_case_count": len(results),
             "unique_block_count": len({
                 slot for case in cases if not case.get("derivation_error")
-                for slot in (case["previous_slot"], case["next_slot"])
+                for slot in range(min(case["previous_slot"], case["next_slot"]), max(case["previous_slot"], case["next_slot"]) + 1)
             }),
             "results": results,
         }, handle, indent=2)
