@@ -30,7 +30,7 @@ GAPS = [
         "mint": "83pohRaaQtTFzY9p1D6rYhmJnr5knE5MkLvZU1EUpump",
         "slot": 474986380,
         "previous_signature": "5FqtVpx6MmhNznPZjgg5EYogaqhQagoJBcmGhydaETsNcZaHzCmo3iRMNPcbJosVT68ZTXkwZRWvM218TwLrEKgu",
-        "next_signature": "61SJaXiq59u2nBYV3XJJTSZVDGRTDCQsQDG9PQ55U8NruakrgY6oiL7NozWgUb1kJn31yMxRmBVhiPsPh7FS89qf",
+        "next_signature": "61SJaXiq59u2nBYV3XJ8TSZVDGRTDCQsQDG9PQ55U8NruakrgY6oiL7NozWgUb1kJn31yMxRmBVhiPsPh7FS89qf",
         "previous_observation_sequence": 114935,
         "next_observation_sequence": 114936,
     },
@@ -61,16 +61,13 @@ def audit_block(block: dict, case: dict) -> dict:
     for row in rows:
         by_signature[str(row.get("signature") or "")].append(row)
 
-    previous_indices = [
-        int(row["block_transaction_index"]) for row in rows
-        if row.get("signature") == case["previous_signature"]
-    ]
-    next_indices = [
-        int(row["block_transaction_index"]) for row in rows
-        if row.get("signature") == case["next_signature"]
-    ]
-    previous_index = min(previous_indices) if previous_indices else None
-    next_index = min(next_indices) if next_indices else None
+    block_signature_indices = {}
+    for index, transaction in enumerate(block.get("transactions") or []):
+        signatures = ((transaction.get("transaction") or {}).get("signatures") or [])
+        if signatures:
+            block_signature_indices[signatures[0]] = index
+    previous_index = block_signature_indices.get(case["previous_signature"])
+    next_index = block_signature_indices.get(case["next_signature"])
 
     transactions = []
     missing_log_indices = []
@@ -157,10 +154,11 @@ def audit_block(block: dict, case: dict) -> dict:
         "target_mint_transactions_without_decoded_trade_event": unparsed_mint_transactions,
         "relevant_transactions": transactions,
         "canonical_reserve_continuity": continuity,
-        "canonical_path_continuous": all(edge["ok"] for edge in continuity),
+        "canonical_path_continuous": bool(rows) and all(edge["ok"] for edge in continuity),
         "conclusion": (
             "canonical_events_reconstruct_continuous_path"
-            if rows and all(edge["ok"] for edge in continuity)
+            if previous_index is not None and next_index is not None
+            and rows and all(edge["ok"] for edge in continuity)
             else "canonical_path_still_has_gap_or_boundary_signature_missing"
         ),
     }
