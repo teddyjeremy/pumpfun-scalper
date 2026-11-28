@@ -60,3 +60,21 @@ def test_block_fingerprint_detects_canonical_transaction_order_change():
         ]
     }
     assert _block_fingerprints(block_a, case)["signature_order_sha256"] != _block_fingerprints(block_b, case)["signature_order_sha256"]
+
+
+def test_reserve_gap_audit_includes_post_cpi_simulation_path_errors():
+    from pumpbot.sniper_reserve_gap_audit import GAPS
+
+    by_mint = {case["mint"]: case for case in GAPS}
+    frog = by_mint["G26dnSXYHeNe7av3csoddg2AHDAMeJ3rxbPjCj6npump"]
+    freefall = by_mint["GMHegGzw1WZ5vyAsw3FFPoqB5iL3Gfy8vSmUfMxwpump"]
+
+    assert frog["run"] == "run15"
+    assert frog["slot"] == 474668048
+    assert frog["previous_observation_sequence"] == 44511
+    assert frog["next_observation_sequence"] == 44512
+
+    assert freefall["run"] == "run17"
+    assert freefall["slot"] == 474991353
+    assert freefall["previous_observation_sequence"] == 167837
+    assert freefall["next_observation_sequence"] == 167838
