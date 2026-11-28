@@ -61,10 +61,6 @@ def audit_block(block: dict, case: dict) -> dict:
         int(row.get("block_transaction_index") or 0),
         int(row.get("block_event_index") or 0),
     ))
-    by_signature: dict[str, list[dict]] = defaultdict(list)
-    for row in rows:
-        by_signature[str(row.get("signature") or "")].append(row)
-
     block_signature_indices = {}
     for index, transaction in enumerate(block.get("transactions") or []):
         signatures = ((transaction.get("transaction") or {}).get("signatures") or [])
@@ -153,6 +149,12 @@ def audit_block(block: dict, case: dict) -> dict:
         "previous_signature_confirmed_index": previous_index,
         "next_signature_confirmed_index": next_index,
         "both_boundary_signatures_confirmed": previous_index is not None and next_index is not None,
+        "previous_boundary_trade_event_decoded": any(
+            row.get("signature") == case["previous_signature"] for row in rows
+        ),
+        "next_boundary_trade_event_decoded": any(
+            row.get("signature") == case["next_signature"] for row in rows
+        ),
         "confirmed_target_trade_event_count": len(rows),
         "confirmed_target_trade_events": rows,
         "target_mint_transactions_without_decoded_trade_event": unparsed_mint_transactions,
@@ -162,6 +164,8 @@ def audit_block(block: dict, case: dict) -> dict:
         "conclusion": (
             "canonical_events_reconstruct_continuous_path"
             if previous_index is not None and next_index is not None
+            and any(row.get("signature") == case["previous_signature"] for row in rows)
+            and any(row.get("signature") == case["next_signature"] for row in rows)
             and rows and all(edge["ok"] for edge in continuity)
             else "canonical_path_still_has_gap_or_boundary_signature_missing"
         ),
