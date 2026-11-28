@@ -519,6 +519,9 @@ def build_report(data_dir: str, out_dir: str, *, sol_usd: float,
             "next_later_slot": "Conservative sensitivity: wait for the lane-specific reaction delay, then fill after the first complete transaction in a strictly later slot; repeat after the exit trigger.",
         },
         "lane_filter_counts": lane_filter_counts,
+        "lane_execution_delay_seconds": {
+            lane: LANE_EXECUTION_DELAY_SECONDS.get(lane, 0.0) for lane in LANES
+        },
         "lanes": lane_results,
         "next_later_slot_lanes": next_slot_results,
         "trades": all_details,
@@ -570,7 +573,18 @@ def build_report(data_dir: str, out_dir: str, *, sol_usd: float,
             f"{strict['replayed_trades']} | {strict['wins']}/{strict['losses']} | "
             f"{strict['curve_replay_net_pnl_usd']:.4f} USD |"
         )
-    lines += ["", "The immediate-after-observation model is optimistic. The next-later-slot column waits through all same-slot events before entering and again before exiting; it is still a sensitivity model, not a confirmed transaction fill.", "", "## Method and limitations", ""]
+    lines += ["", "## Fixed lane filters and response delays", "",
+              "| Lane | Source trades | Selected trades | Filtered out | Minimum execution buy | Added response delay |",
+              "|---|---:|---:|---:|---:|---:|"]
+    for lane, counts in lane_filter_counts.items():
+        minimum = counts["minimum_entry_buy_sol"]
+        minimum_text = "none" if minimum is None else f"{minimum:.2f} SOL"
+        lines.append(
+            f"| {lane} | {counts['source_trades']} | {counts['selected_trades']} | "
+            f"{counts['filtered_out']} | {minimum_text} | "
+            f"{LANE_EXECUTION_DELAY_SECONDS.get(lane, 0.0):.1f}s |"
+        )
+    lines += ["", "The immediate-after-observation model is optimistic. The next-later-slot candidate waits 500ms after the execution/exit trigger callback, then fills only after a complete transaction in a strictly later slot. This remains a historical fill proxy, not confirmed transaction inclusion.", "", "## Method and limitations", ""]
     lines.extend(f"- {item}" for item in result["method"])
     lines.extend(["", "### Limitations", ""])
     lines.extend(f"- {item}" for item in result["limitations"])
