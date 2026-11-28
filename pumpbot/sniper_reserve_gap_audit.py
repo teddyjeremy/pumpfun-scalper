@@ -159,7 +159,12 @@ def audit_block(block: dict, case: dict) -> dict:
         "target_mint_transactions_without_decoded_trade_event": unparsed_mint_transactions,
         "relevant_transactions": transactions,
         "canonical_reserve_continuity": continuity,
-        "canonical_path_continuous": bool(rows) and all(edge["ok"] for edge in continuity),
+        "canonical_path_continuous": (
+            previous_index is not None and next_index is not None
+            and any(row.get("signature") == case["previous_signature"] for row in rows)
+            and any(row.get("signature") == case["next_signature"] for row in rows)
+            and bool(rows) and all(edge["ok"] for edge in continuity)
+        ),
         "conclusion": (
             "canonical_events_reconstruct_continuous_path"
             if previous_index is not None and next_index is not None
