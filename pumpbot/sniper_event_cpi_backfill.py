@@ -150,6 +150,13 @@ def _candidate_slot_rows(case: dict, slot_case: dict, launch: dict) -> list[dict
                 rows.extend(by_signature[signature])
             else:
                 rows.extend(log_rows.get(signature, []))
+        rows.sort(key=lambda row: (
+            int(row["transaction_index"]) if "event" in row
+            else int(row.get("block_transaction_index") or 0),
+            int(row["outer_instruction_index"]) if "event" in row
+            else int(row.get("block_event_index") or 0),
+            int(row["instruction_index"]) if "event" in row else 0,
+        ))
         provider_rows[provider] = rows
 
     helius_cpi_keys = [_cpi_key(row) for row in provider_cpi["helius"]]
