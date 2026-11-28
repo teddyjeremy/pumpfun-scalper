@@ -4,11 +4,26 @@ on:
   pull_request:
     paths:
       - "pumpbot/sniper_event_sim.py"
+      - "pumpbot/sniper_reserve_gap_audit.py"
+      - "pumpbot/sniper_candidate_gap_audit.py"
+      - "pumpbot/events.py"
+      - "pumpbot/slot_order.py"
       - "scripts/sniper_event_driven_executable_sim.py"
+      - "scripts/sniper_slot_order_reconstruction.py"
       - "tests/test_sniper_event_sim.py"
-      - "pumpbot/sniper_event_overrides.py"
-      - "scripts/apply_sniper_public_rpc_overrides.py"
-      - "tests/test_sniper_event_overrides.py"
+      - "tests/test_event_cpi_replay.py"
+      - "tests/test_sniper_slot_order.py"
+      - "tests/test_sniper_slot_order_reconstruction.py"
+      - ".github/workflows/sniper-event-simulation.yml"
+  push:
+    branches: [main]
+    paths:
+      - "pumpbot/sniper_event_sim.py"
+      - "pumpbot/sniper_reserve_gap_audit.py"
+      - "pumpbot/events.py"
+      - "pumpbot/slot_order.py"
+      - "scripts/sniper_event_driven_executable_sim.py"
+      - "scripts/sniper_slot_order_reconstruction.py"
       - ".github/workflows/sniper-event-simulation.yml"
   workflow_dispatch:
 
@@ -19,6 +34,9 @@ permissions:
 jobs:
   simulate:
     runs-on: ubuntu-latest
+    env:
+      HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
+      PYTHONUNBUFFERED: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -29,33 +47,164 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-      - name: Download existing reprocessed observation tapes
+      - name: Download existing reprocessed observation tapes and candidate-gap audit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p data/run15 data/run16 data/run17
+          mkdir -p data/run15 data/run16 data/run17 report/gap_audit
           gh run download 46163072321 --name sniper-reprocessed-source-46055823769 --dir data/run15
           gh run download 46163163655 --name sniper-reprocessed-source-46116613167 --dir data/run16
           gh run download 46163202457 --name sniper-reprocessed-source-46151642812 --dir data/run17
-          mkdir -p report/gap_audit
-          gh run download 46172368746 --name sniper-unresolved-reserve-gap-audit --dir report/gap_audit
-      - name: Apply verified public-RPC LEANSOL event correction
+          gh run download 46182745859 --name sniper-full-reserve-gap-audit --dir report/gap_audit
+      - name: Audit current open-position gaps against independent RPC
+        env:
+          SOLANA_PUBLIC_RPC_URL: https://solana-rpc.publicnode.com
+        run: python -m pumpbot.sniper_reserve_gap_audit --out ./report/open_position_audit
+      - name: Rebuild canonical tapes with all audited mint-slot pairs
         run: |
-          python scripts/apply_sniper_public_rpc_overrides.py \
-            --data-dir data/run17/data \
-            --audit-json report/gap_audit/sniper_unresolved_reserve_gap_audit.json \
-            --out report/sniper_event_overrides.json
-      - name: Run chronological executable-value simulation
+          python -m scripts.sniper_slot_order_reconstruction \
+            --run-name run15 --data-dir ./data/run15/data --out ./report/slot_order_run15 \
+            --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --open-position-audit-json ./report/open_position_audit/sniper_unresolved_reserve_gap_audit.json
+          python -m scripts.sniper_slot_order_reconstruction \
+            --run-name run16 --data-dir ./data/run16/data --out ./report/slot_order_run16 \
+            --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --open-position-audit-json ./report/open_position_audit/sniper_unresolved_reserve_gap_audit.json
+          python -m scripts.sniper_slot_order_reconstruction \
+            --run-name run17 --data-dir ./data/run17/data --out ./report/slot_order_run17 \
+            --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --open-position-audit-json ./report/open_position_audit/sniper_unresolved_reserve_gap_audit.json
+      - name: Run initial executable-value simulation to identify remaining gaps and open positions
         run: |
           python scripts/sniper_event_driven_executable_sim.py \
             --run15-data data/run15/data \
             --run16-data data/run16/data \
             --run17-data data/run17/data \
-            --out report
+            --out report/initial_simulation
+      - name: Audit remaining candidate-entry reserve gaps
+        run: |
+          python -m pumpbot.sniper_candidate_gap_audit \
+            --run15-data data/run15/data \
+            --run17-data data/run17/data \
+            --run15-candidates report/initial_simulation/sniper_event_sim_run15_candidates.csv \
+            --run17-candidates report/initial_simulation/sniper_event_sim_run17_candidates.csv \
+            --out report/remaining_candidate_gaps
+      - name: Rebuild remaining candidate gaps and complete open-position windows
+        run: |
+          python -m scripts.sniper_slot_order_reconstruction \
+            --run-name run15 --data-dir ./data/run15/data --out ./report/slot_order_run15_second_pass \
+            --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/remaining_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --open-position-audit-json ./report/open_position_audit/sniper_unresolved_reserve_gap_audit.json \
+            --simulation-json ./report/initial_simulation/sniper_event_driven_executable_simulation.json
+          python -m scripts.sniper_slot_order_reconstruction \
+            --run-name run16 --data-dir ./data/run16/data --out ./report/slot_order_run16_second_pass \
+            --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/remaining_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --open-position-audit-json ./report/open_position_audit/sniper_unresolved_reserve_gap_audit.json \
+            --simulation-json ./report/initial_simulation/sniper_event_driven_executable_simulation.json
+          python -m scripts.sniper_slot_order_reconstruction \
+            --run-name run17 --data-dir ./data/run17/data --out ./report/slot_order_run17_second_pass \
+            --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/remaining_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --open-position-audit-json ./report/open_position_audit/sniper_unresolved_reserve_gap_audit.json \
+            --simulation-json ./report/initial_simulation/sniper_event_driven_executable_simulation.json
+      - name: Run second-pass executable-value simulation
+        run: |
+          python scripts/sniper_event_driven_executable_sim.py \
+            --run15-data data/run15/data \
+            --run16-data data/run16/data \
+            --run17-data data/run17/data \
+            --out report/second_pass_simulation
+      - name: Audit second-pass remaining candidate-entry reserve gaps
+        run: |
+          python -m pumpbot.sniper_candidate_gap_audit \
+            --run15-data data/run15/data \
+            --run17-data data/run17/data \
+            --run15-candidates report/second_pass_simulation/sniper_event_sim_run15_candidates.csv \
+            --run17-candidates report/second_pass_simulation/sniper_event_sim_run17_candidates.csv \
+            --out report/second_pass_candidate_gaps
+      - name: Rebuild second-pass gaps and complete final open-position windows
+        run: |
+          python -m scripts.sniper_slot_order_reconstruction \
+            --run-name run15 --data-dir ./data/run15/data --out ./report/slot_order_run15_third_pass \
+            --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/remaining_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/second_pass_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --open-position-audit-json ./report/open_position_audit/sniper_unresolved_reserve_gap_audit.json \
+            --simulation-json ./report/second_pass_simulation/sniper_event_driven_executable_simulation.json
+          python -m scripts.sniper_slot_order_reconstruction \
+            --run-name run16 --data-dir ./data/run16/data --out ./report/slot_order_run16_third_pass \
+            --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/remaining_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/second_pass_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --open-position-audit-json ./report/open_position_audit/sniper_unresolved_reserve_gap_audit.json \
+            --simulation-json ./report/second_pass_simulation/sniper_event_driven_executable_simulation.json
+          python -m scripts.sniper_slot_order_reconstruction \
+            --run-name run17 --data-dir ./data/run17/data --out ./report/slot_order_run17_third_pass \
+            --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/remaining_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/second_pass_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --open-position-audit-json ./report/open_position_audit/sniper_unresolved_reserve_gap_audit.json \
+            --simulation-json ./report/second_pass_simulation/sniper_event_driven_executable_simulation.json
+      - name: Run final unchanged executable-value simulation
+        run: |
+          python scripts/sniper_event_driven_executable_sim.py \
+            --run15-data data/run15/data \
+            --run16-data data/run16/data \
+            --run17-data data/run17/data \
+            --out report/final_simulation
+      - name: Rebuild open-position tails revealed by the final simulation
+        run: |
+          python -m scripts.sniper_slot_order_reconstruction \
+            --run-name run15 --data-dir ./data/run15/data --out ./report/slot_order_run15_final_open_pass \
+            --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/remaining_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/second_pass_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --open-position-audit-json ./report/open_position_audit/sniper_unresolved_reserve_gap_audit.json \
+            --simulation-json ./report/final_simulation/sniper_event_driven_executable_simulation.json
+          python -m scripts.sniper_slot_order_reconstruction \
+            --run-name run16 --data-dir ./data/run16/data --out ./report/slot_order_run16_final_open_pass \
+            --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/remaining_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/second_pass_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --open-position-audit-json ./report/open_position_audit/sniper_unresolved_reserve_gap_audit.json \
+            --simulation-json ./report/final_simulation/sniper_event_driven_executable_simulation.json
+          python -m scripts.sniper_slot_order_reconstruction \
+            --run-name run17 --data-dir ./data/run17/data --out ./report/slot_order_run17_final_open_pass \
+            --candidate-gap-audit-json ./report/gap_audit/candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/remaining_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --candidate-gap-audit-json ./report/second_pass_candidate_gaps/sniper_candidate_entry_gap_audit.json \
+            --open-position-audit-json ./report/open_position_audit/sniper_unresolved_reserve_gap_audit.json \
+            --simulation-json ./report/final_simulation/sniper_event_driven_executable_simulation.json
+      - name: Run final open-position-corrected executable-value simulation
+        run: |
+          python scripts/sniper_event_driven_executable_sim.py \
+            --run15-data data/run15/data \
+            --run16-data data/run16/data \
+            --run17-data data/run17/data \
+            --out report/final_open_position_simulation
+      - name: Audit final remaining candidate-entry reserve gaps
+        run: |
+          python -m pumpbot.sniper_candidate_gap_audit \
+            --run15-data data/run15/data \
+            --run17-data data/run17/data \
+            --run15-candidates report/final_open_position_simulation/sniper_event_sim_run15_candidates.csv \
+            --run17-candidates report/final_open_position_simulation/sniper_event_sim_run17_candidates.csv \
+            --out report/final_candidate_gaps
       - name: Upload simulation reports and ledgers
         uses: actions/upload-artifact@v4
         with:
           name: sniper-event-driven-executable-simulation
-          path: report/sniper_event*
+          path: |
+            report/initial_simulation/*
+            report/second_pass_simulation/*
+            report/final_simulation/*
+            report/final_open_position_simulation/*
+            report/remaining_candidate_gaps/*
+            report/second_pass_candidate_gaps/*
+            report/final_candidate_gaps/*
+            report/slot_order_*
+            report/open_position_audit/*
           if-no-files-found: error
           retention-days: 30

@@ -171,3 +171,24 @@ def test_collect_candidate_slots_includes_high_conviction_timer_paths(tmp_path):
     assert 12 in slots
     assert mint in mints
     assert diagnostics["trades_with_reserve_discontinuity"] == 1
+
+
+def test_merge_block_ordered_rows_replaces_only_explicit_mint_slot_pairs():
+    from pumpbot.slot_order import merge_block_ordered_rows
+
+    original = [
+        {"mint": "MintA", "slot": 100, "signature": "old-a"},
+        {"mint": "MintA", "slot": 101, "signature": "keep-a"},
+        {"mint": "MintB", "slot": 100, "signature": "keep-b"},
+    ]
+    block_rows = [
+        {"mint": "MintA", "slot": 100, "signature": "new-a",
+         "block_transaction_index": 1, "block_event_index": 0},
+    ]
+
+    merged = merge_block_ordered_rows(
+        original, block_rows, {100}, {"MintA", "MintB"},
+        replace_pairs={("MintA", 100)},
+    )
+
+    assert {row["signature"] for row in merged} == {"new-a", "keep-a", "keep-b"}
