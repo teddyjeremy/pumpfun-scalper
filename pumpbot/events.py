@@ -202,6 +202,8 @@ def events_from_transaction(transaction: dict) -> list[tuple[str, dict]]:
     tx = transaction.get("transaction") or {}
     message = tx.get("message") or {}
     meta = transaction.get("meta") or {}
+    if meta.get("err") is not None:
+        return []
     account_keys = []
     for item in message.get("accountKeys") or []:
         if isinstance(item, str):
