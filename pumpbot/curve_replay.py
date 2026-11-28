@@ -14,7 +14,11 @@ LANES = {
     "latency_500ms": "sniper_latency_0500ms_trades_sniper.jsonl",
     "latency_1000ms": "sniper_latency_1000ms_trades_sniper.jsonl",
     "latency_1500ms": "sniper_latency_1500ms_trades_sniper.jsonl",
+    # Fixed consolidated candidate: V2 signal/confirmation/execution sequence,
+    # retaining only execution transactions with >=1 SOL of gross buys.
+    "high_conviction_1sol_execution": "sniper_v2_trades_sniper.jsonl",
 }
+LANE_MIN_ENTRY_BUY_SOL = {"high_conviction_1sol_execution": 1.0}
 MAX_FORMULA_REL_ERROR = 1e-4
 
 
@@ -170,18 +174,23 @@ def _fee_bps(event: dict) -> tuple[int, int]:
     return int(event.get("fee_bps") or 0), int(event.get("creator_fee_bps") or 0)
 
 
-def _first_later_slot_index(mint_tape: list[dict], after_index: int, slot: int) -> int | None:
-    """Final event row of the first captured transaction in a strictly later slot.
+def _first_later_slot_index(
+    mint_tape: list[dict], after_index: int, slot: int,
+    *, not_before_timestamp: int | None = None,
+) -> int | None:
+    """Final event row of the first complete transaction in a later slot.
 
-    A single Solana transaction can emit multiple Pump trade events. Those events
-    are atomic from an external trader's perspective: a fill cannot occur between
-    inner events in the same signature. Tape rows for one signature are appended
-    contiguously by the feed callback, so advance to that signature's final row.
+    Optional timestamp gating is used for timer exits: a transaction in a later
+    slot that occurred before the timer fired cannot fill the timer-triggered sell.
     """
     index = after_index + 1
     while index < len(mint_tape):
-        if int(mint_tape[index].get("slot") or 0) > slot:
-            signature = mint_tape[index].get("signature")
+        event = mint_tape[index]
+        if int(event.get("slot") or 0) > slot and (
+            not_before_timestamp is None
+            or int(event.get("block_timestamp") or 0) >= not_before_timestamp
+        ):
+            signature = event.get("signature")
             while (
                 index + 1 < len(mint_tape)
                 and mint_tape[index + 1].get("signature") == signature
@@ -198,17 +207,34 @@ def _replay_one(trade: dict, mint_tape: list[dict], signature_indices: dict[str,
                 launch: dict | None = None, fill_policy: str = "after_observed") -> dict:
     mint = trade["mint"]
     entry_signature, exit_signature = trade.get("entry_signature"), trade.get("exit_signature")
-    if not entry_signature or not exit_signature or exit_signature == "timer":
+    timer_exit = exit_signature == "timer"
+    if not entry_signature or not exit_signature:
         return {"status": "missing_executable_signature"}
-    if entry_signature not in signature_indices or exit_signature not in signature_indices:
+    if entry_signature not in signature_indices:
         return {"status": "missing_tape_signature"}
     entry_decision_index = signature_indices[entry_signature]
-    exit_trigger_index = signature_indices[exit_signature]
+    entry_decision_event = mint_tape[entry_decision_index]
+    entry_decision_slot = int(entry_decision_event.get("slot") or 0)
+
+    if timer_exit:
+        timer_timestamp = int(trade.get("exit_timestamp") or 0)
+        candidates = [
+            index for index, event in enumerate(mint_tape)
+            if index > entry_decision_index
+            and int(event.get("block_timestamp") or 0) <= timer_timestamp
+        ]
+        if not candidates:
+            return {"status": "timer_trigger_missing_from_tape"}
+        exit_trigger_index = candidates[-1]
+    else:
+        if exit_signature not in signature_indices:
+            return {"status": "missing_tape_signature"}
+        exit_trigger_index = signature_indices[exit_signature]
+        timer_timestamp = None
+
     if exit_trigger_index <= entry_decision_index:
         return {"status": "invalid_entry_exit_order"}
-    entry_decision_event = mint_tape[entry_decision_index]
     exit_trigger_event = mint_tape[exit_trigger_index]
-    entry_decision_slot = int(entry_decision_event.get("slot") or 0)
     exit_trigger_slot = int(exit_trigger_event.get("slot") or 0)
     if exit_trigger_slot <= entry_decision_slot:
         return {"status": "not_later_slot"}
@@ -223,7 +249,10 @@ def _replay_one(trade: dict, mint_tape: list[dict], signature_indices: dict[str,
             return {"status": "no_later_slot_entry_fill"}
         if entry_index >= exit_trigger_index:
             return {"status": "exit_trigger_before_entry_fill"}
-        exit_index = _first_later_slot_index(mint_tape, exit_trigger_index, exit_trigger_slot)
+        exit_index = _first_later_slot_index(
+            mint_tape, exit_trigger_index, exit_trigger_slot,
+            not_before_timestamp=timer_timestamp,
+        )
         if exit_index is None:
             return {"status": "no_later_slot_exit_fill"}
     else:
@@ -403,8 +432,21 @@ def build_report(data_dir: str, out_dir: str, *, sol_usd: float,
 
     lane_results, all_details = {}, {}
     next_slot_results, next_slot_details = {}, {}
+    lane_filter_counts = {}
     for lane_name, filename in LANES.items():
-        trades = read_jsonl(os.path.join(data_dir, filename))
+        source_trades = read_jsonl(os.path.join(data_dir, filename))
+        minimum_buy = LANE_MIN_ENTRY_BUY_SOL.get(lane_name)
+        trades = (
+            [trade for trade in source_trades
+             if float(trade.get("entry_buy_sol") or 0.0) >= minimum_buy]
+            if minimum_buy is not None else source_trades
+        )
+        lane_filter_counts[lane_name] = {
+            "source_trades": len(source_trades),
+            "selected_trades": len(trades),
+            "filtered_out": len(source_trades) - len(trades),
+            "minimum_entry_buy_sol": minimum_buy,
+        }
         for fill_policy, summaries, details in (
             ("after_observed", lane_results, all_details),
             ("next_later_slot", next_slot_results, next_slot_details),
@@ -429,7 +471,7 @@ def build_report(data_dir: str, out_dir: str, *, sol_usd: float,
             details[lane_name] = replayed
 
     result = {
-        "model": "counterfactual Pump bonding-curve replay; latency-aware sniper lanes only",
+        "model": "counterfactual Pump bonding-curve replay; latency lanes plus one fixed high-conviction candidate",
         "paper_only": True,
         "tape_filename": tape_filename,
         "sol_usd_assumption": sol_usd,
@@ -440,12 +482,15 @@ def build_report(data_dir: str, out_dir: str, *, sol_usd: float,
             "after_observed": "Optimistic lower bound: hypothetical buy/sell immediately after the selected entry/exit observation transaction.",
             "next_later_slot": "Conservative sensitivity: wait through the decision slot and all same-slot transactions, then fill after the first observed transaction in a later slot; repeat after the exit trigger.",
         },
+        "lane_filter_counts": lane_filter_counts,
         "lanes": lane_results,
         "next_later_slot_lanes": next_slot_results,
         "trades": all_details,
         "next_later_slot_trades": next_slot_details,
         "method": [
             "Use each lane's already-recorded entry and exit signatures; do not change signal or exit decisions.",
+            "The high_conviction_1sol_execution lane is the existing V2 three-transaction sequence, filtered at >=1 SOL gross buys in the execution transaction; its exit rules remain the existing +20% TP, -12% SL, and 30-second time cap.",
+            "Timer exits use the last observed transaction at or before the timer deadline as the trigger and require a transaction in a later slot at or after the timer timestamp for next-later-slot liquidation.",
             "Report both an optimistic fill immediately after each selected observation and a next-later-slot sensitivity that waits through same-slot transactions before entry and exit.",
             "Buy size is stake_usd converted to SOL using the supplied SOL/USD reference price.",
             "Buy quote uses Pump's documented exact-quote-in fee rounding and net_quote_in minus one lamport formula.",
@@ -475,7 +520,7 @@ def build_report(data_dir: str, out_dir: str, *, sol_usd: float,
         f"- SOL/USD assumption: {sol_usd:.4f}",
         f"- Stake: {stake_usd:.2f} USD",
         f"- Round-trip gas assumption: {gas_usd:.4f} USD",
-        "- Signals and exits: unchanged; only existing latency-aware sniper trades are re-quoted.",
+        "- Existing latency lanes are re-quoted unchanged. The added high-conviction candidate uses the existing V2 signal/confirmation/execution rules and filters the execution transaction at >=1 SOL of gross buys.",
         "",
         "| Lane | Trades | Immediate replay | Immediate W/L | Immediate P&L | Next-slot replay | Next-slot W/L | Next-slot P&L |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
