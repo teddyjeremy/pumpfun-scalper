@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from pumpbot.sniper_event_sim import (
     DEFAULT_GAS_USD, DEFAULT_SOL_USD, build_event_simulation,
