@@ -22,6 +22,7 @@ from pumpbot.sniper_reserve_gap_audit import (
     _block_fingerprints,
     _bonding_curve_address,
     _public_rpc_block,
+    PUMP_PROGRAM_ID,
 )
 
 
@@ -178,6 +179,17 @@ def _unparsed_target_transactions(block: dict, mint: str) -> list[dict]:
                     line for line in logs
                     if line.startswith("Program log: Instruction:")
                 ],
+                "program_invoke_lines": [
+                    line for line in logs if " invoke [" in line
+                ][:30],
+                "program_log_prefixes": [
+                    line[:160] for line in logs
+                    if line.startswith("Program log: ")
+                ][:20],
+                "pump_program_key_present": PUMP_PROGRAM_ID in keys,
+                "pump_program_invoked_in_logs": any(
+                    PUMP_PROGRAM_ID in line for line in logs
+                ),
                 "program_data_count": sum(
                     line.startswith("Program data: ") for line in logs
                 ),
@@ -457,7 +469,11 @@ def main() -> None:
                     lines.append(
                         f"  - {provider} unparsed target-account tx#{tx['transaction_index']} "
                         f"{tx.get('signature')}: logs={tx['log_count']}, "
-                        f"instructions={tx['instruction_lines']}, meta_error={tx['meta_error']}"
+                        f"instructions={tx['instruction_lines']}, "
+                        f"Pump key/invoke={tx['pump_program_key_present']}/"
+                        f"{tx['pump_program_invoked_in_logs']}, "
+                        f"program invokes={tx['program_invoke_lines']}, "
+                        f"meta_error={tx['meta_error']}"
                     )
         for event in row.get("events_only_in_public_rpc", []):
             lines.append(
