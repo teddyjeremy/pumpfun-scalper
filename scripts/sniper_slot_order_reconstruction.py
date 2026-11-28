@@ -9,6 +9,24 @@ import os
 from pumpbot.slot_order import reconstruct_slot_order
 
 
+def load_candidate_gap_targets(audit_json_path: str, run_name: str) -> dict[int, set[str]]:
+    """Expand each audited first-failure edge into exact mint/slot targets."""
+    with open(audit_json_path, encoding="utf-8") as handle:
+        audit = json.load(handle)
+    targets: dict[int, set[str]] = {}
+    for case in audit.get("results", []):
+        if case.get("run") != run_name or case.get("derivation_error"):
+            continue
+        mint = str(case.get("mint") or "")
+        if not mint:
+            continue
+        first_slot = min(int(case["previous_slot"]), int(case["next_slot"]))
+        last_slot = max(int(case["previous_slot"]), int(case["next_slot"]))
+        for slot in range(first_slot, last_slot + 1):
+            targets.setdefault(slot, set()).add(mint)
+    return targets
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data-dir", default="./data")
@@ -27,18 +45,9 @@ def main():
     if args.candidate_gap_audit_json:
         if not args.run_name:
             parser.error("--run-name is required with --candidate-gap-audit-json")
-        with open(args.candidate_gap_audit_json, encoding="utf-8") as handle:
-            audit = json.load(handle)
-        for case in audit.get("results", []):
-            if case.get("run") != args.run_name or case.get("derivation_error"):
-                continue
-            mint = str(case.get("mint") or "")
-            if not mint:
-                continue
-            first_slot = min(int(case["previous_slot"]), int(case["next_slot"]))
-            last_slot = max(int(case["previous_slot"]), int(case["next_slot"]))
-            for slot in range(first_slot, last_slot + 1):
-                extra_targets_by_slot.setdefault(slot, set()).add(mint)
+        extra_targets_by_slot = load_candidate_gap_targets(
+            args.candidate_gap_audit_json, args.run_name
+        )
     report = reconstruct_slot_order(
         args.data_dir, args.out, api_key, delay_seconds=max(0.0, args.delay),
         extra_targets_by_slot=extra_targets_by_slot,
