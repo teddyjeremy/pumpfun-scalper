@@ -128,9 +128,14 @@ def audit_block(block: dict, case: dict) -> dict:
                 "mentions_target_mint": mentions_mint,
                 "mentions_bonding_curve": mentions_curve,
                 "target_event_count": len(target_events),
+                "decoded_event_kinds": [kind for kind, _ in decoded],
+                "program_data_count": sum(line.startswith("Program data: ") for line in logs),
+                "program_data_prefixes": [
+                    line[:180] for line in logs if line.startswith("Program data: ")
+                ][:40],
                 "program_invoke_lines": [
                     line for line in logs if " invoke [" in line
-                ][:20],
+                ][:30],
                 "target_events": target_events,
                 "meta_error": meta.get("err"),
             })
@@ -264,6 +269,22 @@ def main() -> None:
                 f"virtual SOL={row.get('virtual_sol_reserves_raw')} "
                 f"virtual tokens={row.get('virtual_token_reserves_raw')}"
             )
+        lines += ["", "### Raw log evidence around the boundary", ""]
+        for row in result["relevant_transactions"]:
+            if (result.get("previous_signature_confirmed_index") is not None
+                    and result.get("next_signature_confirmed_index") is not None
+                    and result["previous_signature_confirmed_index"] - 1
+                    <= row["transaction_index"]
+                    <= result["next_signature_confirmed_index"] + 1):
+                lines.append(
+                    f"- tx#{row['transaction_index']} {row['signature']}: "
+                    f"logs={row['log_count']}, parsed event kinds={row.get('decoded_event_kinds')}, "
+                    f"Program data lines={row.get('program_data_count')}, "
+                    f"target events={row['target_event_count']}"
+                )
+                lines.extend(
+                    f"  - {prefix}" for prefix in row.get("program_data_prefixes", [])
+                )
         lines += ["", "### Reserve continuity", ""]
         for edge in result["canonical_reserve_continuity"]:
             lines.append(
