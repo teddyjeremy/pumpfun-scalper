@@ -54,7 +54,11 @@ jobs:
         run: |
           mkdir -p report/gap_audit
           gh run download 46180919011 --name sniper-full-reserve-gap-audit --dir report/gap_audit
-      - name: Rebuild all three canonical tapes using inner event CPI payloads
+      - name: Audit current open-position reserve gaps against independent RPC
+        env:
+          SOLANA_PUBLIC_RPC_URL: https://solana-rpc.publicnode.com
+        run: python -m pumpbot.sniper_reserve_gap_audit --out ./report/open_position_audit
+      - name: Rebuild all three canonical tapes using inner event CPI payloads and audited mint-slot targets
         run: |
           python -m scripts.sniper_slot_order_reconstruction \
             --run-name run15 --data-dir ./data/run15/data --out ./report/slot_order_run15 \
