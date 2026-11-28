@@ -132,3 +132,50 @@ This is not a new strategy finding or a reason to change the one-position rule. 
 - `pumpbot/sniper_reserve_gap_audit.py`: exact two-slot confirmed-block audit.
 - `.github/workflows/sniper-reserve-gap-audit.yml`: automatically runs the targeted audit after merge.
 - `tests/test_sniper_event_sim.py` and `tests/test_sniper_reserve_gap_audit.py`: regression tests.
+
+
+## 16. Final confirmed event-CPI resolution and corrected replay (2026-11-28)
+
+This section supersedes the unresolved-gap status recorded above. The underlying cause was incomplete event decoding, not a mismatch in confirmed transaction order between RPC providers.
+
+### Root cause
+
+Pump emits trade events through Anchor `emit_cpi!` inner instructions. Some successful transactions had more trade events in their confirmed inner instructions than were available through their transaction logs. Helius and the independent PublicNode RPC could therefore agree on transaction order and still expose incomplete log-only event rows.
+
+The confirmed-block decoder now resolves static and address-table-loaded program IDs, decodes Pump event-CPI payloads, and uses their instruction order for the canonical tape. It falls back to logs only when a transaction has no recognized Pump event-CPI payload.
+
+### Final audit outcome
+
+- The original **19 candidate-entry reserve-gap paths** were reconstructed from identical Helius/PublicNode event-CPI sequences. All 19 paths became reserve-continuous.
+- The final candidate-entry audit reports **zero remaining reserve-gap cases**.
+- Five unique open-position boundary cases were independently checked and reconstructed continuously:
+  - Run 15 FROG mint `9VfNW5e5uSFU1arqptzQAi9BHJknAFFB8ZTihDHBpump`, slot 474668102: 17 target events.
+  - Run 15 FROG mint `G26dnSXYHeNe7av3csoddg2AHDAMeJ3rxbPjCj6npump`, slot 474668048: 18 target events.
+  - Run 15 AI mint `Ds2pdoqNyrdfJjEdiz4RVdL2mgYouccFpucCqmVypump`, slot 474672587: 29 target events.
+  - Run 17 FREEFALL mint `GMHegGzw1WZ5vyAsw3FFPoqB5iL3Gfy8vSmUfMxwpump`, slot 474991353: 61 target events.
+  - Run 17 LEANSOL mint `83pohRaaQtTFzY9p1D6rYhmJnr5knE5MkLvZU1EUpump`, slot 474986380: 19 target events.
+- Helius and PublicNode agreed on canonical transaction order and target event sequences for these boundaries.
+- The final open-position-tail rebuild resolved the Run 15 AI invalid path. Run 15 now has 47 closed trades and no open position.
+- Run 17 retains one OPIUMBIRD position with a valid curve path but no eligible stop-loss exit fill before capture end. Its last observed executable liquidation estimate is about $0.340874; this is not a realized exit.
+
+### Corrected final replay
+
+| Session | Closed trades | W/L | Net realized P&L | Profit factor |
+|---|---:|---:|---:|---:|
+| Run 15* | 47 | 36/11 | +$3.842970 | 2.010548 |
+| Run 16 | 10 | 1/9 | -$0.373003 | 0.219849 |
+| Run 17 | 14 | 5/9 | -$2.727459 | 0.404198 |
+
+Across all three separate sessions: 71 closed trades, 42 wins / 29 losses, +$0.742508 net, PF 1.083816. Excluding incomplete Run 15, the two complete sessions total -$3.100462 across 24 closed trades, PF 0.386765.
+
+*Run 15 is an incomplete source capture. Its positive result is not a full-session validation. Run 17's open OPIUMBIRD loss is not included in realized P&L because no exit fill occurred.
+
+### Decision
+
+The data reconstruction issue is resolved for the audited candidate and open-position paths. The strategy decision is still **not production-ready**: both complete sessions are negative, and the pooled positive result depends on the incomplete Run 15 capture. No live trading is justified.
+
+Do not repeat previous threshold or feature sweeps. If work continues, investigate a genuinely different signal using existing data, then validate it through forward paper execution telemetry rather than another broad historical parameter grid.
+
+Implementation and replay:
+- [PR #69](https://github.com/teddyjeremy/pumpfun-scalper/pull/69)
+- [Final corrected simulation workflow run 46184492413](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46184492413)
