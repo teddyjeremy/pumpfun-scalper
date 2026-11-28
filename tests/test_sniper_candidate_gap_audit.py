@@ -167,6 +167,10 @@ def test_target_account_balance_deltas_capture_curve_and_token_changes(monkeypat
                     "programIdIndex": 1,
                     "accounts": [0, 2],
                     "data": "abcdef0123456789",
+                }, {
+                    "programIdIndex": 1,
+                    "accounts": [2],
+                    "data": "vault-transfer",
                 }],
             }
         },
@@ -200,4 +204,6 @@ def test_target_account_balance_deltas_capture_curve_and_token_changes(monkeypat
         "post_amount": 750,
         "delta_amount": -150,
     }]
+    assert len(result["target_account_instructions"]) == 2
     assert result["target_account_instructions"][0]["program_id"] == "pump-program"
+    assert result["target_account_instructions"][1]["account_keys"] == ["curve-token-account"]
