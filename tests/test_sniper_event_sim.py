@@ -39,7 +39,7 @@ def test_single_wallet_uses_executable_trigger_and_skips_overlapping_candidate(t
     exit_fill = _buy(mint_a, "a-exit-fill", 13, 100_000_000, vq, vt, real)
     rows_a.append(exit_fill)
 
-    row_b = _buy(mint_b, "b-signal", 20, 20_000_000, 30_000_000_000,
+    row_b = _buy(mint_b, "b-signal", 12, 20_000_000, 30_000_000_000,
                  1_000_000_000_000_000, 700_000_000_000_000)
     tape = rows_a[:2] + [row_b] + rows_a[2:]
     _write_jsonl(tmp_path / "sniper_tape_block_ordered_sniper.jsonl", tape)
@@ -49,7 +49,7 @@ def test_single_wallet_uses_executable_trigger_and_skips_overlapping_candidate(t
         (mint_a, "a-signal", 1, 100.0, 10),
         (mint_a, "a-entry-fill", 2, 100.6, 11),
         (mint_a, "a-pump", 3, 101.0, 12),
-        (mint_b, "b-signal", 4, 101.2, 20),
+        (mint_b, "b-signal", 4, 101.2, 12),
         (mint_a, "a-exit-fill", 5, 101.8, 13),
     ]
     for mint, sig, seq, observed, slot in specs:
