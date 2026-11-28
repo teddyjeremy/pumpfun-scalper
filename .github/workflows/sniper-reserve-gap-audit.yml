@@ -6,11 +6,14 @@ on:
     paths:
       - ".github/workflows/sniper-reserve-gap-audit.yml"
       - "pumpbot/sniper_reserve_gap_audit.py"
+      - "pumpbot/sniper_candidate_gap_audit.py"
       - "pumpbot/sniper_event_sim.py"
       - "tests/test_sniper_reserve_gap_audit.py"
+      - "tests/test_sniper_candidate_gap_audit.py"
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: sniper-reserve-gap-audit
@@ -19,7 +22,7 @@ concurrency:
 jobs:
   audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 30
     env:
       HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
       PYTHONUNBUFFERED: "1"
@@ -48,14 +51,32 @@ jobs:
           pytest -q
           python -m compileall -q pumpbot scripts
 
-      - name: Fetch and audit only the two unresolved confirmed slots
+      - name: Download the exact Run 15 and Run 17 source tapes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p data/run15 data/run17 report/simulation
+          gh run download 46163072321 --name sniper-reprocessed-source-46055823769 --dir data/run15
+          gh run download 46163202457 --name sniper-reprocessed-source-46151642812 --dir data/run17
+          gh run download 46172812518 --name sniper-event-driven-executable-simulation --dir report/simulation
+
+      - name: Audit previously unresolved open-position boundaries
         run: python -m pumpbot.sniper_reserve_gap_audit --out ./report
 
-      - name: Upload reserve-gap audit
+      - name: Audit all 19 candidate-entry first-failure boundaries
+        run: |
+          python -m pumpbot.sniper_candidate_gap_audit \
+            --run15-data data/run15/data \
+            --run17-data data/run17/data \
+            --run15-candidates report/simulation/sniper_event_sim_run15_candidates.csv \
+            --run17-candidates report/simulation/sniper_event_sim_run17_candidates.csv \
+            --out report/candidate_gaps
+
+      - name: Upload confirmed-block audit reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: sniper-unresolved-reserve-gap-audit
+          name: sniper-full-reserve-gap-audit
           path: report/
           if-no-files-found: warn
           retention-days: 30
