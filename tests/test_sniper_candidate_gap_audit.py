@@ -80,3 +80,30 @@ def test_path_between_reports_missing_boundary():
     assert result["continuous"] is False
     assert result["previous_boundary_found"] is True
     assert result["next_boundary_found"] is False
+
+
+def test_public_rpc_audit_falls_back_after_rate_limit(monkeypatch):
+    import urllib.error
+
+    from pumpbot import sniper_candidate_gap_audit as audit
+
+    calls = []
+
+    def fake_public_rpc(slot, endpoint):
+        calls.append((slot, endpoint))
+        if endpoint == "primary":
+            raise urllib.error.HTTPError(
+                "https://primary.example", 429, "Too Many Requests", None, None
+            )
+        return {"transactions": []}
+
+    monkeypatch.setattr(audit, "_public_rpc_block", fake_public_rpc)
+    monkeypatch.setattr(audit.time, "sleep", lambda _seconds: None)
+
+    block, endpoint = audit._public_rpc_block_with_fallback(
+        123, ["primary", "backup"], retries_per_endpoint=1
+    )
+
+    assert block == {"transactions": []}
+    assert endpoint == "backup"
+    assert calls == [(123, "primary"), (123, "backup")]
