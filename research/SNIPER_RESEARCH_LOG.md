@@ -63,6 +63,7 @@ The following observation run numbers and statuses are verified from GitHub Acti
 | 14 | 46038059133 | 2026-11-27 16:58 | Success | Revealed multi-event transaction-boundary and slot-order reconstruction issues. |
 | 15 | 46055823769 | 2026-11-27 19:19 | Failure | Observation workflow ended unsuccessfully; its data was later reprocessed where available. Do not treat it as a successful complete observation. |
 | 16 | 46116613167 | 2026-11-28 06:26 | Success | Latest complete observation in this register; 1,053 launches and 102,729 trade events. |
+| 17 | 46151642812 | 2026-11-28 13:50 | Success | Complete observation; latest source observation used in the final corrected replay. |
 
 Run 1, 4 and 5 report summaries were recovered from their original GitHub artifacts and are recorded below. The full raw artifacts remain available in Actions while their retention period lasts.
 
@@ -565,3 +566,67 @@ The fixed 1 SOL execution-buy gate's reserve-mark ablation was:
 These are selection results only. They are not curve-execution P&L. The next phase is one fixed exact-curve later-slot replay across existing Runs 15–17, not another strategy sweep and not a new observation. Run 15 remains flagged incomplete.
 
 PR #39 fixed the confirmed-block RPC request to advertise version-1 transaction support. The curve replay and slot-order collector now include the fixed high-conviction candidate and timer-exit windows. The candidate's exact-curve results must be evaluated separately by run; no overlapping latency P&Ls are to be pooled.
+
+---
+
+## 11. Final event-CPI reconstruction and corrected executable replay (2026-11-28)
+
+**This section supersedes the earlier “next research plan”, consolidated-candidate P&L, and readiness conclusions above wherever they conflict.** It records the final corrected state after the Pump event-CPI recovery. Earlier reports and tables remain as historical research checkpoints, not the current result.
+
+### 11.1 Final data-integrity result
+
+The prior log-only tape omitted Pump Anchor `emit_cpi!` trade events stored in confirmed transaction inner instructions.
+
+- Across the 19 original candidate-entry reserve-gap cases, confirmed inner instructions contained 331 target-mint trade events versus 228 rows decoded from logs: **103 additional confirmed events**.
+- Helius and the independent public RPC agreed on the event-CPI sequences for all 19 cases.
+- Rebuilding the tapes in confirmed slot, block transaction and inner-instruction order restored reserve continuity across all 19 candidate paths.
+- The final candidate-entry gap audit reported **zero remaining cases**.
+- Five unique open-position mint/slot boundaries were independently reconstructed and were continuous: Run 15 FROG at slots 474668102 and 474668048; Run 15 AI at slot 474672587; Run 17 FREEFALL at slot 474991353; Run 17 LEANSOL at slot 474986380.
+- No reserve interpolation or synthetic trade events were used.
+
+### 11.2 Final unchanged-strategy executable replay
+
+The event-driven simulator was rerun against the corrected tapes without changing the strategy or execution parameters:
+
+- Existing V2 three-transaction candidate and fixed >=1.0 SOL execution-transaction gross-buy gate.
+- Separate $10 accounting wallet per source session, $1 stake, one open position maximum.
+- 500ms response-delay assumption; strictly later-slot complete-transaction entry and exit fills; 3-second entry-order expiry after the response-delay threshold.
+- Exact integer Pump curve buy/sell quotes and observed protocol/creator fees; $0.0285 round-trip gas.
+- TP +20% executable liquidation return, stop trigger -12%, 30-second maximum hold.
+- No forced liquidation at capture end.
+
+| Metric | Run 15* | Run 16 | Run 17 |
+|---|---:|---:|---:|
+| Source complete | No | Yes | Yes |
+| Candidates | 51 | 10 | 29 |
+| Entries filled | 47 | 10 | 15 |
+| Closed trades | 47 | 10 | 14 |
+| Wins / losses | 36 / 11 | 1 / 9 | 5 / 9 |
+| Win rate | 76.6% | 10.0% | 35.7% |
+| Net realized P&L | +$3.842970 | -$0.373003 | -$2.727459 |
+| Profit factor | 2.010548 | 0.219849 | 0.404198 |
+
+*Run 15 is an incomplete source capture. Its positive partial-session result is not a full-session return or forecast.
+
+Across all three separate sessions: 71 closed trades, 42 wins / 29 losses, +$0.742508 pooled realized P&L, PF 1.083816. This is not one continuous wallet curve and is positive only when the incomplete Run 15 partial session is included.
+
+**Decision-relevant complete-session result:** Runs 16–17 together produced 24 closed trades, 6 wins / 18 losses, **-$3.100462** realized P&L and **0.386765** profit factor. Both complete sessions were individually negative. Run 17 ended with one OPIUMBIRD stop-loss exit pending but no eligible later-slot fill before capture end; no forced exit was invented.
+
+### 11.3 Engineering and documentation status
+
+- Implementation and bounded reconstruction workflow merged in [PR #69](https://github.com/teddyjeremy/pumpfun-scalper/pull/69), merge commit `d65f984c676763c0623cffe1904f969c62cb947f`.
+- Final corrected simulation workflow [46184492413](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46184492413) succeeded; Python tests, research replay tests, final simulation and candidate-gap audit succeeded.
+- Final artifact: `sniper-event-driven-executable-simulation`, artifact ID `15279402088`.
+- The detailed final report and master-history corrections were documented in [PR #71](https://github.com/teddyjeremy/pumpfun-scalper/pull/71), merged.
+- No runtime strategy or live-trading code was changed by the documentation update.
+
+### 11.4 Current decision and next work
+
+**The current candidate failed the complete-session executable replay test. It is not production-ready. Do not deploy it with live funds.**
+
+Do not repeat the already completed buyer-count, execution-volume, wallet-loss/cooldown, latency, positive-flow, HHI/concentration, first-five-second microstructure, reserve-normalized flow, sell-pressure, post-entry follow-through, TP/SL/time-cap, or broad threshold sweeps. The event-CPI data-integrity issue is resolved for the audited windows; it does not reverse the negative complete-session strategy result.
+
+The next strategy phase must begin with a genuinely new, independently justified edge hypothesis based on a distinct mechanism. Specify the hypothesis and its measurable prediction before inspecting its outcome cohort; then validate it on a new independent paper observation. Do not tune a threshold on Runs 15–17 or count reprocessing/test workflows as new market observations. If no defensible new hypothesis is ready, do not dispatch another observation merely to generate more trades.
+
+A separate forward paper-execution telemetry phase may measure decision, serialization, RPC submission/acknowledgement, signature status, confirmed slot and failure reason. That measures execution infrastructure only; it cannot rescue negative strategy evidence. Keep all real-money execution disabled.
+
