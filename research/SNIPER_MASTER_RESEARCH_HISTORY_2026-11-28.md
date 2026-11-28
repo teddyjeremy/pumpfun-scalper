@@ -723,3 +723,53 @@ No previous strategy experiment was repeated. The follow-up audited the merged e
 ### Strategy decision
 
 Keep the existing candidate, >=1 SOL gate, one-position policy, stake, TP/SL and time cap unchanged. No further broad parameter sweep is justified. Remain paper-only. The targeted block audit must be reviewed before any curve-path logic is changed. Genuine execution realism still requires forward telemetry for decision, serialization, RPC send/acknowledgement, signature status, confirmed slot and failure reason; the historical feed data cannot provide that.
+
+
+## 16. Final event-CPI reconstruction and corrected executable replay (2026-11-28)
+
+This section supersedes the earlier event-driven result and unresolved-gap status in Sections 14–15. It did not repeat the earlier strategy sweeps and did not collect new observation sessions.
+
+Primary report: [SNIPER_EVENT_DRIVEN_EXECUTION_SIMULATION_2026-11-28.md](SNIPER_EVENT_DRIVEN_EXECUTION_SIMULATION_2026-11-28.md)  
+Results summary: [SNIPER_EVENT_DRIVEN_EXECUTABLE_SIMULATION_RESULTS_2026-11-28.md](SNIPER_EVENT_DRIVEN_EXECUTABLE_SIMULATION_RESULTS_2026-11-28.md)  
+Execution-model audit and final resolution: [SNIPER_EXECUTION_MODEL_AUDIT_2026-11-28.md](SNIPER_EXECUTION_MODEL_AUDIT_2026-11-28.md)
+
+### 16.1 Root cause and data correction
+
+The previous reserve-gap audit decoded Pump trade events from `Program data:` log lines only. Pump also stores Anchor `emit_cpi!` event payloads in inner instructions. Those instruction payloads survive missing or truncated logs.
+
+- The 19 original candidate-entry gap cases contained 331 target-mint trade events in inner event-CPI instructions versus 228 log-decoded rows: 103 additional confirmed events.
+- Helius and the independent public RPC agreed on the full event-CPI sequences for all 19 cases.
+- Rebuilding by confirmed slot, block transaction index and inner-instruction index made all 19 paths reserve-continuous.
+- The final candidate-entry gap audit reported zero remaining cases.
+- Five unique open-position mint/slot boundaries were independently reconstructed and continuous: Run 15 FROG at slots 474668102 and 474668048; Run 15 AI at slot 474672587; Run 17 FREEFALL at slot 474991353; Run 17 LEANSOL at slot 474986380.
+- No reserve interpolation or synthetic events were used.
+
+The earlier 19 gaps were incomplete log/event-order diagnostics, not 19 confirmed losing paths. The event-CPI decoder is now used by canonical block-tape reconstruction.
+
+### 16.2 Final corrected executable-value results
+
+The V2 three-transaction candidate and >=1 SOL execution-buy gate were unchanged. Execution assumptions remained: $10 session wallet, $1 stake, one position maximum, 500ms response delay, 3-second entry timeout after delay, strict later-slot fills, TP +20%, stop trigger -12%, 30-second time cap, observed protocol/creator fees and $0.0285 round-trip gas.
+
+| Metric | Run 15* | Run 16 | Run 17 |
+|---|---:|---:|---:|
+| Candidates | 51 | 10 | 29 |
+| Entries filled | 47 | 10 | 15 |
+| Closed trades | 47 | 10 | 14 |
+| Wins / losses | 36 / 11 | 1 / 9 | 5 / 9 |
+| Net realized P&L | +$3.842970 | -$0.373003 | -$2.727459 |
+| Profit factor | 2.010548 | 0.219849 | 0.404198 |
+| Max drawdown | $2.072322 | $0.376513 | $4.637077 |
+
+*Run 15 remains an incomplete source capture; its positive partial-session result is not a full-session return.
+
+Pooled across separate sessions: 71 closed trades, 42 wins / 29 losses, +$0.742508, PF 1.083816. This is not a continuous wallet curve. The two complete sessions (Runs 16–17) are the decision-relevant evidence: 24 trades, 6 wins / 18 losses, -$3.100462 and PF 0.386765.
+
+Run 17 ended with an OPIUMBIRD stop-loss exit pending at capture end. Its reserve path was valid, but no eligible later-slot fill occurred before capture end; no forced liquidation was invented.
+
+### 16.3 Decision and next work
+
+**The current candidate is not production-ready and must not be deployed with live funds.** The complete Runs 16 and 17 are individually negative and combined materially negative. The positive pooled result appears only when incomplete Run 15 is included.
+
+Do not repeat the prior buyer-count, SOL-volume, latency, wallet-guard, HHI, follow-through or TP/SL sweeps. The current fixed candidate has failed the complete-session executable replay test. Any further strategy work should begin with a new, independently justified edge hypothesis. A separate forward paper telemetry phase could measure signing, RPC submission, landing and confirmation, but it cannot rescue negative strategy evidence.
+
+Validation: [final corrected simulation workflow run 46184492413](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46184492413), successful; implementation and bounded replay workflow merged in [PR #69](https://github.com/teddyjeremy/pumpfun-scalper/pull/69).

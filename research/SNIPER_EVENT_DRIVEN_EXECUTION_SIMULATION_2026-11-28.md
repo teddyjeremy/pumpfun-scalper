@@ -1,108 +1,128 @@
-# Sniper event-driven executable-value simulation — 2026-11-28
+# Sniper event-driven executable-value simulation — final corrected results (2026-11-28)
 
-## Status
+## Status and decision
 
-- Research-only simulator; no live runtime strategy changed.
-- Simulator workflow: [Run 46168499635](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46168499635)
-- Pull request: [#43 — event-driven executable-value simulator](https://github.com/teddyjeremy/pumpfun-scalper/pull/43)
-- Inputs: final reprocessed observation artifacts for source Runs 15, 16 and 17.
-- Source Run 15 is incomplete and remains partial-session evidence.
+**Research-only decision: not production-ready.**
 
-## Fixed model
+The final corrected replay completed successfully in [workflow run 46184492413](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46184492413). The code and bounded reconstruction workflow were merged in [PR #69](https://github.com/teddyjeremy/pumpfun-scalper/pull/69), merge commit `d65f984c676763c0623cffe1904f969c62cb947f`.
 
-- Existing V2 three-transaction signal → confirmation → execution candidate.
-- Existing execution gate: at least 1.0 SOL gross buys in the execution transaction.
-- One $10 accounting wallet per observation session; one $1 position maximum.
-- SOL/USD reference: $71.69; round-trip gas: $0.0285.
-- Entry and exit response delay: 500 ms.
-- Entry/exit fill proxy: final event of a complete transaction in a strictly later slot, observed after the response-delay threshold.
-- Entry order expiry: 3 seconds after the 500 ms response-delay threshold. This is an explicit simulation assumption, not a measured transaction timeout.
-- TP: +20%; SL: -12%; timer: 30 seconds from actual entry fill callback time.
-- TP/SL decisions use executable full-position curve liquidation proceeds after each complete transaction, net of observed sell-side protocol and creator fees. Gas is deducted only when an exit fills.
-- Every post-entry transaction on the position mint is replayed against counterfactual reserves using the existing exact integer Pump quote and reserve-transition helpers.
-- No forced liquidation at capture end. An invalid reserve path makes current executable equity unavailable.
+**Decision: do not deploy this candidate with live funds.** The two complete source sessions, Runs 16 and 17, are both negative under the same executable-value model. The positive pooled total appears only when the incomplete Run 15 partial session is included.
 
-## Results
+This report supersedes the earlier first-pass results in this file and in [SNIPER_EVENT_DRIVEN_EXECUTABLE_SIMULATION_RESULTS_2026-11-28.md](SNIPER_EVENT_DRIVEN_EXECUTABLE_SIMULATION_RESULTS_2026-11-28.md). The earlier log-only reserve-gap conclusions were incomplete.
 
-| Session | Source status | Candidates | Entries filled | Closed | W/L | Net realized P&L | Profit factor | Max drawdown |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| Run 15 | Incomplete | 51 | 3 | 2 | 2/0 | +$0.534654 | n/a | $0.623567* |
-| Run 16 | Complete | 10 | 10 | 10 | 1/9 | -$0.373003 | 0.219849 | $0.376513 |
-| Run 17 | Complete | 29 | 2 | 1 | 1/0 | +$1.153457 | n/a | $0.620783* |
-| **Pooled closed trades** | Separate sessions | **90** | **15** | **13** | **4/9** | **+$1.315108** | **3.750602** | Not pooled |
+## Fixed strategy and execution model
 
-`*` Run 15 and Run 17 drawdown is measured only through the last valid curve state. A reserve-path failure made subsequent executable equity unavailable. These are not full-session drawdown guarantees.
+No strategy thresholds were retuned during the corrected replay.
 
-The pooled figure is the sum of closed-trade outcomes from three separately reset $10 session simulations. It is not a continuous wallet curve. Fifteen entries were filled; thirteen were closed; two positions remained unresolved at capture end because their curve paths became invalid.
+- Existing V2 three-transaction candidate: signal, confirmation, then execution.
+- Fixed execution-transaction gross-buy gate: at least 1.0 SOL.
+- One $10 accounting wallet per source session, $1 stake, one position maximum.
+- SOL/USD reference: $71.69; round-trip gas assumption: $0.0285.
+- 500ms response-delay assumption; entry and exit fills require a complete transaction in a strictly later slot.
+- Entry order expires 3 seconds after the configured response-delay threshold.
+- Exact integer Pump curve buy/sell quotes and observed protocol/creator fee rates.
+- TP at +20% executable liquidation return; stop trigger at -12%; maximum hold 30 seconds from actual entry-fill callback time.
+- Every complete transaction on each candidate mint is replayed against counterfactual reserves; trigger and exit fill are separate events.
+- Exit fills wait for the response delay and the first eligible later-slot complete transaction.
+- Gas is deducted only when an exit fills. No forced liquidation at capture end.
+- Cross-mint wallet scheduling uses recorded global observation sequence and callback timestamps across the selected 90 candidate-mint streams, not a full all-chain replay.
 
-### Trade ledger
+The 500ms delay and 3-second order timeout are model assumptions, not measured signed-transaction or leader-inclusion latency.
 
-| Session | Token | Exit trigger | Realized P&L | Hold time |
-|---|---|---|---:|---:|
-| Run 15 | BLUR | Take profit | +$0.23832 | 4.47s |
-| Run 15 | Holly | Take profit | +$0.29633 | 2.31s |
-| Run 16 | NVIDIA | Time cap | -$0.03862 | 30.65s |
-| Run 16 | PoNZI | Stop loss | -$0.13507 | 1.98s |
-| Run 16 | NVIDIA | Time cap | -$0.02805 | 30.77s |
-| Run 16 | Anthropic | Time cap | -$0.03647 | 30.58s |
-| Run 16 | NVIDIA | Time cap | -$0.03246 | 30.54s |
-| Run 16 | snowfall | Take profit | +$0.10511 | 0.93s |
-| Run 16 | Anthropic | Time cap | -$0.06717 | 37.99s |
-| Run 16 | NVIDIA | Time cap | -$0.05112 | 32.41s |
-| Run 16 | NVIDIA | Time cap | -$0.03438 | 32.19s |
-| Run 16 | GitHub | Time cap | -$0.05477 | 47.35s |
-| Run 17 | Anthropic | Take profit | +$1.153457 | 28.96s |
+## Final corrected session results
 
-Hold times can exceed 30 seconds because the timer starts at entry fill, then the exit must still wait for the response delay and an eligible later-slot transaction.
+| Metric | Run 15* | Run 16 | Run 17 |
+|---|---:|---:|---:|
+| Source complete | No | Yes | Yes |
+| Candidates | 51 | 10 | 29 |
+| Entries filled | 47 | 10 | 15 |
+| Closed trades | 47 | 10 | 14 |
+| Wins / losses | 36 / 11 | 1 / 9 | 5 / 9 |
+| Win rate | 76.6% | 10.0% | 35.7% |
+| Net realized P&L | +$3.842970 | -$0.373003 | -$2.727459 |
+| Profit factor | 2.010548 | 0.219849 | 0.404198 |
+| Max drawdown | $2.072322 | $0.376513 | $4.637077 |
+| Ending cash | $13.842970 | $9.626997 | $6.272541 |
+| Ending equity | $13.842970 | $9.626997 | $6.613415 |
+| Longest loss streak | 2 | 5 | 3 |
 
-## Unresolved positions — not counted as realized P&L
+*Run 15 is an incomplete source capture. Its +$3.842970 result is partial-session evidence and must not be treated as a complete-session return or forecast.
 
-| Session | Token | Pending exit | Last valid executable liquidation quote | Path failure |
-|---|---|---|---:|---|
-| Run 15 | FROG | Stop loss | ~$0.50818 | Reserve gap at observation sequence 45176, slot 474668102 |
-| Run 17 | LEANSOL | Stop loss | ~$0.47625 | Reserve gap at observation sequence 114936, slot 474986380 |
+Run 17 ended with one OPIUMBIRD position whose stop-loss exit was pending but had no eligible later-slot fill before capture end. Its path remained valid; the last observed executable liquidation value was about $0.340874. No forced exit was invented. That position is not included in realized P&L.
 
-Those quotes are stale last-valid values, not current executable proceeds. They must not be added to realized P&L or used as final equity. Both positions had reached a stop-loss trigger but could not be safely replayed to a later-slot exit fill.
+### Pooled outcomes and the correct interpretation
 
-The Run 15 gap occurs between same-slot events without reconstructed block transaction indices. The Run 17 gap occurs across a same-slot block-order jump (transaction indices 139 to 142). In both cases, the captured reserve path is discontinuous; the simulator correctly refuses to fabricate an exit.
+Across the three separate session simulations:
 
-## Candidate scheduling
+- 71 closed trades: 42 wins and 29 losses.
+- Pooled realized P&L: +$0.742508.
+- Pooled profit factor: 1.083816.
 
-- Run 15: 45 candidates arrived while the wallet was occupied; 2 entry paths failed reserve validation; 1 entry timed out.
-- Run 16: all 10 candidates entered and closed sequentially.
-- Run 17: 23 candidates arrived while the wallet was occupied; 4 entry attempts expired without an eligible fill.
-- Across the sessions, 90 candidates produced 15 entries, 13 closed trades and 2 unresolved open positions.
+This is not one continuous wallet curve. The pooled positive result is driven by the incomplete Run 15 partial session.
 
-## Profit interpretation
+The decision-relevant comparison is the two complete sessions only:
 
-The pooled +$1.315108 is highly concentrated. The Run 17 Anthropic winner alone contributed +$1.153457. Excluding it, the other 12 closed trades total only **+$0.161651** (3 wins / 9 losses; profit factor approximately 1.338). Run 16 by itself lost **-$0.373003** with a 10% win rate.
+- Runs 16–17: 24 closed trades, 6 wins and 18 losses (25% win rate).
+- Combined realized P&L: **-$3.100462**.
+- Combined gross profit: $1.955448; gross loss: $5.055910.
+- Combined profit factor: **0.386765**.
 
-Therefore this is not yet evidence of a robust or production-ready profit edge. The positive pooled result depends heavily on one exceptional winner, Run 15 is incomplete, and two open positions could not be marked with current executable values. The strategy remains research-only.
+Run 16 and Run 17 are both individually negative. Therefore the corrected replay does not establish a profitable edge, and no defensible daily or monthly profit estimate can be made.
 
-## Data and execution limitations
+## Data-integrity correction: Pump event CPI
 
-- The 500 ms response delay and 3-second entry expiry are assumptions, not measured signed-transaction execution latency.
-- This is not a signed transaction, leader-inclusion or confirmed-fill simulation. It does not model actual priority-fee competition, transaction landing probability, failed submissions, blockhash expiry behaviour, rent/account creation timing or all SOL/USD changes.
-- The cross-mint wallet schedule uses the captured global `observation_sequence` and `observed_at_epoch` for the selected candidate-mint streams. It does not replay every non-candidate mint on the chain.
-- Per-mint reserve continuity is validated. Where the captured tape has a reserve gap, the position is left unresolved instead of using an invented price.
-- The three session results are separate $10 simulations. Pooled P&L is descriptive only, not a continuous multi-session wallet result.
+The audit found that log-only decoding missed Pump trade events emitted through Anchor `emit_cpi!` inner instructions. The complete event payload is stored in the confirmed transaction's inner instruction data and survives missing or truncated `Program data:` logs.
 
-## Output artifacts
+The corrected implementation decodes Pump event-CPI instructions and uses them in canonical block-ordered tapes. It does not interpolate reserves or synthesize events.
 
-The workflow artifact `sniper-event-driven-executable-simulation` from Run 46168499635 contains:
-- JSON summary and full trade/candidate/equity ledgers.
-- Per-session CSVs for trades, candidates and equity.
-- Markdown summary report.
+### Candidate-entry gaps
 
+- The original independent audit covered 19 candidate-entry first-failure cases across Runs 15 and 17.
+- The confirmed transaction inner instructions contained 331 target-mint trade events versus 228 rows decoded from logs alone: **103 additional confirmed trade events**.
+- Helius and the independent public RPC agreed on the complete event-CPI sequence for all 19 cases.
+- When ordered by slot, transaction index, and inner-instruction index, all 19 candidate paths were reserve-continuous.
+- The final candidate-entry gap audit reported **0 remaining cases**.
 
-## Follow-up audit
+The earlier 19 log-only gaps were therefore incomplete event capture/order diagnostics, not 19 verified losing paths.
 
-The follow-up chronology, feed-delay and reserve-gap investigation is documented in [SNIPER_EXECUTION_MODEL_AUDIT_2026-11-28.md](SNIPER_EXECUTION_MODEL_AUDIT_2026-11-28.md). It does not repeat the earlier strategy tests or retune the candidate.
+### Previously unresolved open-position boundaries
 
-The simulator now rejects callback-time or slot regressions against observation_sequence and treats invalid liquidation marks as unavailable equity instead of returning cash alone. The existing selected candidate streams passed the chronology check.
+Five unique mint/slot boundaries were independently reconstructed from confirmed blocks. Helius and the independent public RPC agreed on transaction order and target trade events; each corrected path was continuous:
 
-The two unresolved reserve gaps are now under a targeted confirmed-block audit:
-- Run 15 FROG, slot 474668102. This slot was not included in the previous canonical reconstruction because that scan covered old closed latency-lane trade windows, not this open event-driven position.
-- Run 17 LEANSOL, slot 474986380. This slot was fetched previously; the confirmed block had 208 transactions, 10 without logs and 13 decoded target-mint trade events across the selected mint set. The earlier report did not preserve the per-index detail needed to explain the reserve jump.
+| Session | Token | Slot | Confirmed target trade events |
+|---|---|---:|---:|
+| Run 15 | FROG | 474668102 | 17 |
+| Run 15 | FROG | 474668048 | 18 |
+| Run 15 | AI | 474672587 | 29 |
+| Run 17 | FREEFALL | 474991353 | 61 |
+| Run 17 | LEANSOL | 474986380 | 19 |
 
-The targeted audit checks both boundary signatures, target-mint account references, missing logs and decoded canonical trade events. It will not interpolate missing reserves. The strategy remains paper-only pending that result and forward execution telemetry.
+The AI row appeared twice in the audit input, but it is one unique mint/slot boundary and was reconstructed once in the canonical target set.
+
+These corrections recovered complete event paths for the affected windows. The final replay no longer reports the previous Run 15 FROG / AI or Run 17 FREEFALL / LEANSOL reserve-path invalidations. No reserve interpolation or synthetic events were used.
+
+## Validation and artifacts
+
+- [Final corrected simulation workflow run 46184492413](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46184492413): success.
+- Python tests: success.
+- Research replay tests: success.
+- Final event-driven simulation and candidate-gap audit: success.
+- Artifact: `sniper-event-driven-executable-simulation`, artifact ID `15279402088`.
+- PR #69 merged: [Rebuild every audited mint-slot before final sniper replay](https://github.com/teddyjeremy/pumpfun-scalper/pull/69).
+
+The artifact contains the initial, second-pass, final and final-open-position-corrected JSON/Markdown summaries; per-session candidate, trade and equity CSVs; confirmed-block candidate-gap audits; open-position audits; and slot-order reconstruction reports.
+
+## Limitations
+
+- This is a historical execution proxy, not a signed transaction or confirmed leader-inclusion simulation.
+- Actual signing time, RPC submission/acknowledgement, priority-fee competition, landing probability, failed/expired submissions, confirmation latency and rent/account-creation costs are not fully modeled.
+- Only selected candidate-mint streams are merged for wallet scheduling. This is not a complete all-chain replay.
+- Run 15 is incomplete and cannot validate a full session, despite its positive partial result.
+- The complete Runs 16–17 are negative under the fixed model.
+
+## Next decision
+
+Do not run another broad parameter sweep and do not promote this candidate to live trading. The current candidate has failed the complete-session executable replay test.
+
+If the research continues, it should start from a genuinely new, independently justified edge hypothesis, not another threshold variation of the current V2 sequence. A forward paper telemetry run could measure signing, submission, landing and confirmation behaviour, but that would measure execution infrastructure—not rescue the negative strategy evidence.
+

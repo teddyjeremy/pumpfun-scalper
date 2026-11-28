@@ -132,3 +132,40 @@ This is not a new strategy finding or a reason to change the one-position rule. 
 - `pumpbot/sniper_reserve_gap_audit.py`: exact two-slot confirmed-block audit.
 - `.github/workflows/sniper-reserve-gap-audit.yml`: automatically runs the targeted audit after merge.
 - `tests/test_sniper_event_sim.py` and `tests/test_sniper_reserve_gap_audit.py`: regression tests.
+
+
+## Final resolution — confirmed event CPI and complete replay (2026-11-28)
+
+This section supersedes the earlier “two unresolved positions” status above. The follow-up did not repeat any strategy or threshold experiment.
+
+### Root cause
+
+The earlier confirmed-block diagnostics decoded only `Program data:` logs. Pump also emits Anchor `emit_cpi!` event payloads through inner instructions. Those payloads remain in confirmed transaction metadata even when logs are absent or truncated.
+
+The canonical event decoder now reads the Pump event-CPI envelope from inner instruction data, decodes the event discriminator and Borsh payload, and uses those events when rebuilding canonical slot tapes. Events are ordered by confirmed slot, block transaction index and inner-instruction index. No reserve interpolation or synthetic events are used.
+
+### Confirmed-block audit results
+
+- Across the 19 original candidate-entry gap cases, the inner instruction payloads contained 331 target-mint trade events compared with 228 log-decoded rows: 103 additional confirmed trade events.
+- Helius and the independent public RPC agreed on the event-CPI sequences for all 19 candidate cases.
+- All 19 paths became reserve-continuous after full event-CPI reconstruction and correct slot / transaction / instruction ordering.
+- The final candidate-entry audit reported zero remaining cases.
+- Five unique open-position mint/slot boundaries were independently reconstructed and all were continuous: Run 15 FROG slots 474668102 and 474668048; Run 15 AI slot 474672587; Run 17 FREEFALL slot 474991353; Run 17 LEANSOL slot 474986380.
+
+### Final corrected executable replay
+
+The final replay ran with the original strategy and execution assumptions unchanged. The two complete sessions remained negative:
+
+- Run 16: 10 closed trades, 1 win / 9 losses, -$0.373003, PF 0.219849.
+- Run 17: 14 closed trades, 5 wins / 9 losses, -$2.727459, PF 0.404198.
+- Complete Runs 16–17 combined: 24 trades, 6 wins / 18 losses, -$3.100462, PF 0.386765.
+
+Run 15 is still an incomplete source capture. Its corrected partial replay closed 47 trades for +$3.842970, but this cannot be treated as a full-session result. Including that partial session makes the three-session pooled total +$0.742508 across 71 closed trades; this is not a continuous wallet curve and does not overturn the negative complete-session evidence.
+
+Run 17 ended with an OPIUMBIRD stop-loss exit pending at capture end. Its reserve path was valid, but no eligible later-slot fill was observed before capture end; the simulator did not force a liquidation.
+
+### Final decision
+
+The reserve-gap data-integrity issue is resolved for the audited windows. The strategy result is not: the fixed candidate failed the complete-session executable replay test. Keep it research-only, do not deploy live funds, and do not repeat the prior broad threshold sweeps. Any further strategy work needs a new independently justified edge hypothesis.
+
+Final workflow: [46184492413](https://github.com/teddyjeremy/pumpfun-scalper/actions/runs/46184492413). Implementation and bounded replay workflow merged in [PR #69](https://github.com/teddyjeremy/pumpfun-scalper/pull/69).
