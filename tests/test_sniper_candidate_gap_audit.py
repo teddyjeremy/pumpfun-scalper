@@ -107,3 +107,42 @@ def test_public_rpc_audit_falls_back_after_rate_limit(monkeypatch):
     assert block == {"transactions": []}
     assert endpoint == "backup"
     assert calls == [(123, "primary"), (123, "backup")]
+
+
+def test_unparsed_target_transactions_exposes_success_and_failed_touches(monkeypatch):
+    from pumpbot import sniper_candidate_gap_audit as audit
+
+    monkeypatch.setattr(audit, "_bonding_curve_address", lambda _mint: "curve")
+    block = {
+        "transactions": [
+            {
+                "transaction": {
+                    "signatures": ["successful-touch"],
+                    "message": {"accountKeys": ["candidate-mint", "curve"]},
+                },
+                "meta": {
+                    "logMessages": ["Program log: Instruction: Buy"],
+                    "err": None,
+                },
+            },
+            {
+                "transaction": {
+                    "signatures": ["failed-touch"],
+                    "message": {"accountKeys": ["candidate-mint", "curve"]},
+                },
+                "meta": {
+                    "logMessages": [],
+                    "err": {"InstructionError": [0, {"Custom": 1}]},
+                },
+            },
+        ]
+    }
+
+    rows = audit._unparsed_target_transactions(block, "candidate-mint")
+    assert [row["signature"] for row in rows] == [
+        "successful-touch", "failed-touch"
+    ]
+    assert rows[0]["successful_without_decoded_trade"] is True
+    assert rows[0]["instruction_lines"] == ["Program log: Instruction: Buy"]
+    assert rows[1]["successful_without_decoded_trade"] is False
+    assert rows[1]["no_logs"] is True
