@@ -250,3 +250,34 @@ def test_target_event_diagnostics_preserve_nontrade_pump_events(monkeypatch):
     assert rows[0]["signature"] == "completion-signature"
     assert rows[0]["events"][0]["kind"] == "complete"
     assert rows[0]["balance_deltas"]["curve_lamport_deltas"][0]["delta_lamports"] == -100
+
+
+def test_trade_event_is_tagged_with_inner_emitting_program(monkeypatch):
+    from pumpbot import sniper_candidate_gap_audit as audit
+
+    def fake_events_from_logs(logs):
+        if logs == ["Program data: trade-event"]:
+            return [("trade", {
+                "mint": "candidate-mint",
+                "is_buy": True,
+                "sol_amount": 10,
+                "token_amount": 20,
+                "virtual_sol_reserves": 110,
+                "virtual_token_reserves": 980,
+            })]
+        return []
+
+    monkeypatch.setattr(audit, "events_from_logs", fake_events_from_logs)
+    logs = [
+        "Program 7JwTiRouter111111111111111111111111111111 invoke [1]",
+        "Program 6EF8Pump111111111111111111111111111111111 invoke [2]",
+        "Program data: trade-event",
+        "Program 6EF8Pump111111111111111111111111111111111 success",
+        "Program 7JwTiRouter111111111111111111111111111111 success",
+    ]
+
+    events = audit._events_with_program_ids(logs)
+    assert len(events) == 1
+    assert events[0]["program_id"] == "6EF8Pump111111111111111111111111111111111"
+    assert events[0]["mint"] == "candidate-mint"
+    assert events[0]["side"] == "buy"

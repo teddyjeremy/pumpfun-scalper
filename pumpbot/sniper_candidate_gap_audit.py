@@ -255,6 +255,39 @@ def _target_account_balance_deltas(transaction: dict, mint: str) -> dict:
     }
 
 
+def _events_with_program_ids(logs: list[str]) -> list[dict]:
+    """Associate each decoded Anchor event with the program that emitted its log."""
+    stack = []
+    tagged = []
+    for line in logs or []:
+        if line.startswith("Program ") and " invoke [" in line:
+            program_id = line[len("Program "):line.index(" invoke [")]
+            stack.append(program_id)
+        elif line.startswith("Program ") and (
+            line.endswith(" success") or " failed: " in line
+        ):
+            program_id = line[len("Program "):].split(" ", 1)[0]
+            if stack and stack[-1] == program_id:
+                stack.pop()
+            elif program_id in stack:
+                stack = stack[:len(stack) - 1 - stack[::-1].index(program_id)]
+        elif line.startswith("Program data: "):
+            for kind, event in events_from_logs([line]):
+                if kind != "trade":
+                    continue
+                tagged.append({
+                    "kind": kind,
+                    "program_id": stack[-1] if stack else None,
+                    "mint": event.get("mint"),
+                    "side": "buy" if event.get("is_buy") else "sell",
+                    "sol_amount_raw": event.get("sol_amount"),
+                    "token_amount_raw": event.get("token_amount"),
+                    "virtual_sol_reserves_raw": event.get("virtual_sol_reserves"),
+                    "virtual_token_reserves_raw": event.get("virtual_token_reserves"),
+                })
+    return tagged
+
+
 def _unparsed_target_transactions(block: dict, mint: str) -> list[dict]:
     """Expose transactions touching the mint/curve but lacking a decoded trade event."""
     curve = _bonding_curve_address(mint)
@@ -519,6 +552,22 @@ def audit_candidate_case(case: dict, api_key: str, public_rpcs: list[str],
             ),
             "helius_events": h_rows,
             "public_events": p_rows,
+            "helius_event_programs": [
+                {"signature": row.get("signature"),
+                 "transaction_index": row.get("block_transaction_index"),
+                 "event_index": row.get("block_event_index"),
+                 "program_id": row.get("event_program_id"),
+                 "side": row.get("side")}
+                for row in h_rows
+            ],
+            "public_event_programs": [
+                {"signature": row.get("signature"),
+                 "transaction_index": row.get("block_transaction_index"),
+                 "event_index": row.get("block_event_index"),
+                 "program_id": row.get("event_program_id"),
+                 "side": row.get("side")}
+                for row in p_rows
+            ],
         })
 
     helius_path = _path_between(
@@ -671,6 +720,24 @@ def main() -> None:
                         f"program invokes={tx['program_invoke_lines']}, "
                         f"meta_error={tx['meta_error']}"
                     )
+        for boundary_name in ("previous_signature", "next_signature"):
+            boundary_signature = row.get(boundary_name)
+            if boundary_signature:
+                h_programs = [
+                    event for slot in row.get("slots", [])
+                    for event in slot.get("helius_event_programs", [])
+                    if event.get("signature") == boundary_signature
+                ]
+                p_programs = [
+                    event for slot in row.get("slots", [])
+                    for event in slot.get("public_event_programs", [])
+                    if event.get("signature") == boundary_signature
+                ]
+                lines.append(
+                    f"- {boundary_name} event programs Helius/PublicNode: "
+                    f"{[event.get('program_id') for event in h_programs]} / "
+                    f"{[event.get('program_id') for event in p_programs]}"
+                )
         for event in row.get("events_only_in_public_rpc", []):
             lines.append(
                 f"- Public-only event: slot {event.get('slot')} tx#{event.get('block_transaction_index')} "
