@@ -351,6 +351,36 @@ def _unparsed_target_transactions(block: dict, mint: str) -> list[dict]:
     return diagnostics
 
 
+def _target_event_transactions(block: dict, mint: str) -> list[dict]:
+    """Retain every decoded Pump event for the mint, including create/complete events."""
+    diagnostics = []
+    for transaction_index, transaction in enumerate(block.get("transactions") or []):
+        tx = transaction.get("transaction") or {}
+        signatures = tx.get("signatures") or []
+        signature = signatures[0] if signatures else None
+        meta = transaction.get("meta") or {}
+        logs = meta.get("logMessages") or []
+        target_events = [
+            {"kind": kind, **event}
+            for kind, event in events_from_logs(logs)
+            if event.get("mint") == mint
+        ]
+        if not target_events:
+            continue
+        diagnostics.append({
+            "transaction_index": transaction_index,
+            "signature": signature,
+            "meta_error": meta.get("err"),
+            "events": target_events,
+            "instruction_lines": [
+                line for line in logs
+                if line.startswith("Program log: Instruction:")
+            ],
+            "balance_deltas": _target_account_balance_deltas(transaction, mint),
+        })
+    return diagnostics
+
+
 def _public_rpc_block_with_fallback(slot: int, endpoints: list[str],
                                     retries_per_endpoint: int = 3) -> tuple[dict, str]:
     """Fetch a confirmed block from an independent public RPC with bounded retries."""
@@ -455,6 +485,8 @@ def audit_candidate_case(case: dict, api_key: str, public_rpcs: list[str],
         p_rows, _ = rows_from_block(public_block, slot, {mint}, launches)
         h_unparsed = _unparsed_target_transactions(helius_block, mint)
         p_unparsed = _unparsed_target_transactions(public_block, mint)
+        h_target_events = _target_event_transactions(helius_block, mint)
+        p_target_events = _target_event_transactions(public_block, mint)
         helius_rows.extend(h_rows)
         public_rows.extend(p_rows)
         h_fp = _block_fingerprints(helius_block, {"mint": mint, "slot": slot})
@@ -474,6 +506,8 @@ def audit_candidate_case(case: dict, api_key: str, public_rpcs: list[str],
             "same_target_events": [_event_key(x) for x in h_rows] == [_event_key(x) for x in p_rows],
             "helius_unparsed_target_transactions": h_unparsed,
             "public_unparsed_target_transactions": p_unparsed,
+            "helius_target_event_transactions": h_target_events,
+            "public_target_event_transactions": p_target_events,
             "same_unparsed_target_transaction_signatures": (
                 h_unparsed_signatures == p_unparsed_signatures
             ),
@@ -604,6 +638,16 @@ def main() -> None:
             f"public RPC boundary path: {(row.get('public_rpc_boundary_path') or {}).get('continuous')}"
         )
         for slot in row.get("slots", []):
+            for provider in ("helius", "public"):
+                for tx in slot.get(f"{provider}_target_event_transactions", []):
+                    for event in tx.get("events", []):
+                        lines.append(
+                            f"- {provider} decoded {event.get('kind')} event in tx#{tx['transaction_index']} "
+                            f"{tx.get('signature')}: ix={event.get('ix_name')}, "
+                            f"side={event.get('is_buy')}, vSOL={event.get('virtual_sol_reserves')}, "
+                            f"vToken={event.get('virtual_token_reserves')}, "
+                            f"meta_error={tx.get('meta_error')}"
+                        )
             lines.append(
                 f"- Slot {slot['slot']}: transaction order matches={slot['same_transaction_order']}; "
                 f"target events match={slot['same_target_events']}; "
