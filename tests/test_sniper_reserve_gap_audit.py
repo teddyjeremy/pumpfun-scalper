@@ -1,4 +1,4 @@
-from pumpbot.sniper_reserve_gap_audit import GAPS, _bonding_curve_address, audit_block
+from pumpbot.sniper_reserve_gap_audit import GAPS, _block_fingerprints, _bonding_curve_address, audit_block
 
 
 def test_gap_audit_flags_mint_transactions_without_decoded_trade_events():
@@ -43,3 +43,20 @@ def test_gap_audit_flags_mint_transactions_without_decoded_trade_events():
     assert [row["account_key_mentions_bonding_curve"] for row in result["target_mint_transactions_without_decoded_trade_event"]] == [True, False, False]
     assert result["canonical_path_continuous"] is False
     assert result["conclusion"] == "canonical_path_still_has_gap_or_boundary_signature_missing"
+
+
+def test_block_fingerprint_detects_canonical_transaction_order_change():
+    case = GAPS[0]
+    block_a = {
+        "transactions": [
+            {"transaction": {"signatures": ["sig-a"], "message": {"accountKeys": []}}, "meta": {"logMessages": []}},
+            {"transaction": {"signatures": ["sig-b"], "message": {"accountKeys": []}}, "meta": {"logMessages": []}},
+        ]
+    }
+    block_b = {
+        "transactions": [
+            {"transaction": {"signatures": ["sig-b"], "message": {"accountKeys": []}}, "meta": {"logMessages": []}},
+            {"transaction": {"signatures": ["sig-a"], "message": {"accountKeys": []}}, "meta": {"logMessages": []}},
+        ]
+    }
+    assert _block_fingerprints(block_a, case)["signature_order_sha256"] != _block_fingerprints(block_b, case)["signature_order_sha256"]
