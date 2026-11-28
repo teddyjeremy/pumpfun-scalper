@@ -157,6 +157,10 @@ def events_from_transaction(transaction: dict) -> list[tuple[str, dict]]:
     transaction; otherwise retain the legacy Program data log decoder.
     """
     meta = transaction.get("meta") or {}
+    # Failed Solana transactions are atomic: emitted logs/CPIs do not represent
+    # committed reserve changes and must not enter the confirmed trade tape.
+    if meta.get("err") is not None:
+        return []
     message = ((transaction.get("transaction") or {}).get("message") or {})
     account_keys = []
     for item in message.get("accountKeys") or []:
