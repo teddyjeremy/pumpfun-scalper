@@ -50,6 +50,14 @@ def _load_extra_targets(
 
     return targets
 
+
+def load_candidate_gap_targets(audit_json_path: str, run_name: str) -> dict[int, set[str]]:
+    return _load_extra_targets(run_name, candidate_audit_json_path=audit_json_path)
+
+
+def load_open_position_targets(audit_json_path: str, run_name: str) -> dict[int, set[str]]:
+    return _load_extra_targets(run_name, open_position_audit_json_path=audit_json_path)
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data-dir", default="./data")
