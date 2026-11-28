@@ -118,10 +118,15 @@ def test_unparsed_target_transactions_exposes_success_and_failed_touches(monkeyp
             {
                 "transaction": {
                     "signatures": ["successful-touch"],
-                    "message": {"accountKeys": ["candidate-mint", "curve"]},
+                    "message": {"accountKeys": [
+                        "candidate-mint", "curve", audit.PUMP_PROGRAM_ID
+                    ]},
                 },
                 "meta": {
-                    "logMessages": ["Program log: Instruction: Buy"],
+                    "logMessages": [
+                        f"Program {audit.PUMP_PROGRAM_ID} invoke [1]",
+                        "Program log: Instruction: Buy",
+                    ],
                     "err": None,
                 },
             },
@@ -144,5 +149,7 @@ def test_unparsed_target_transactions_exposes_success_and_failed_touches(monkeyp
     ]
     assert rows[0]["successful_without_decoded_trade"] is True
     assert rows[0]["instruction_lines"] == ["Program log: Instruction: Buy"]
+    assert rows[0]["pump_program_key_present"] is True
+    assert rows[0]["pump_program_invoked_in_logs"] is True
     assert rows[1]["successful_without_decoded_trade"] is False
     assert rows[1]["no_logs"] is True
