@@ -76,7 +76,7 @@ def _public_rpc_block(slot: int, endpoint: str, timeout: int = 30) -> dict:
                 "encoding": "json",
                 "transactionDetails": "full",
                 "rewards": False,
-                "maxSupportedTransactionVersion": 0,
+                "maxSupportedTransactionVersion": 1,
             },
         ],
     }
