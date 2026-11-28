@@ -214,10 +214,7 @@ def test_reconstruct_slot_order_includes_exact_extra_audit_mint_slot_pairs(tmp_p
 
 
 def test_audit_target_loaders_merge_candidate_and_open_position_cases(tmp_path):
-    from scripts.sniper_slot_order_reconstruction import (
-        load_candidate_gap_targets,
-        load_open_position_targets,
-    )
+    from scripts.sniper_slot_order_reconstruction import _load_extra_targets
 
     candidate = tmp_path / "candidate.json"
     open_positions = tmp_path / "open.json"
@@ -236,9 +233,5 @@ def test_audit_target_loaders_merge_candidate_and_open_position_cases(tmp_path):
         ]
     }), encoding="utf-8")
 
-    candidate_targets = load_candidate_gap_targets(str(candidate), "run17")
-    open_targets = load_open_position_targets(str(open_positions), "run17")
-    combined = {slot: set(mints) for slot, mints in candidate_targets.items()}
-    for slot, mints in open_targets.items():
-        combined.setdefault(slot, set()).update(mints)
-    assert combined == {101: {"CandidateMint"}, 102: {"CandidateMint", "OpenMint"}}
+    result = _load_extra_targets("run17", str(candidate), str(open_positions))
+    assert result == {101: {"CandidateMint"}, 102: {"CandidateMint", "OpenMint"}}
