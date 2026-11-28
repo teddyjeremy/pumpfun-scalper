@@ -8,6 +8,7 @@ on:
       - "scripts/sniper_slot_order_reconstruction.py"
       - "tests/test_sniper_event_sim.py"
       - "tests/test_sniper_slot_order_reconstruction.py"
+      - "tests/test_sniper_slot_order_reconstruction.py"
       - "pumpbot/sniper_event_overrides.py"
       - "pumpbot/events.py"
       - "pumpbot/slot_order.py"
