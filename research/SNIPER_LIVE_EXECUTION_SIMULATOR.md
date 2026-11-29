@@ -180,3 +180,8 @@ Verified implementation: processed feed notifications wake recovery; confirmed b
 - The manual paper-observation workflow invokes `python -m pumpbot.sniper`; it is not yet proof of the four-strategy executable-value simulator acceptance criteria above.
 
 Therefore **confirmed-slot recovery is merged; one-hour four-lane paper observation remains NOT READY**. Next work is gap-safe stream ordering/backfill and end-to-end signal-to-virtual-order wiring plus durable state/artifacts. Do not repeat strategy sweeps.
+
+
+## Confirmed-slot range discovery groundwork — continuity work in progress
+
+Added `fetch_confirmed_slots(start_slot, end_slot, api_key)` to the existing `pumpbot/slot_order.py` module using Solana confirmed `getBlocks`. This enumerates produced slots within a bounded caller-specified range and excludes skipped slots; a focused mocked RPC test was added. This is groundwork only: it is not yet wired to ForwardSlotRecovery's watermark, gap detection, ordered backfill queue, or persistent recovery cursor. Coverage repair and one-hour observation remain NOT READY until that integration and failure handling are implemented and tested.
