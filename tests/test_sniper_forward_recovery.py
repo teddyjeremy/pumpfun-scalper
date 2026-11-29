@@ -225,6 +225,9 @@ def test_range_reconciliation_dispatches_produced_slots_in_order_and_advances_wa
         report=await c.reconcile_range(22)
         assert report["recovered"] == [20,22]
         assert report["watermark"] == 22
+        assert c.coverage_ranges[-1]["produced_slots"] == [20,22]
+        assert c.coverage_ranges[-1]["non_produced_slots"] == [21]
+        assert c.coverage_ranges[-1]["completed_slots"] == [20,22]
     asyncio.run(scenario())
     assert [x[1] for x in seen] == ["s20","s22"]
 
