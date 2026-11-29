@@ -164,3 +164,19 @@ The forward path now has a bounded asynchronous coordinator in `pumpbot/forward_
 - Graceful shutdown reports queued and interrupted in-flight slots; it does not wait indefinitely for outstanding RPC requests.
 - Strategy dispatch uses the same existing `Sniper.on_events` path. This does not yet prove the four shortlisted strategies are wired into the separate generic virtual execution wallets/order lifecycle described above.
 - Updated `.github/workflows/sniper-forward-paper-observation.yml` to run `python -m pumpbot.sniper` in `MODE=paper` for the selected 30/60-minute discovery window plus the configured 10-minute tail, then upload its journals. This workflow change is not yet validated by a successful CI run or a controlled market observation; the one-hour paper run remains NOT READY.
+
+
+## Forward confirmed-slot recovery status — 2026-11-29 (PR #83 merged)
+
+PR #83 merged as `8afd72f7f75d3bdfcf737e85e4f39b5c2a802539`. The CPI-only decoder handoff and bounded confirmed-slot coordinator are now on main. The PR Python and replay checks passed, and the multi-pass executable simulation workflow completed successfully before merge.
+
+Verified implementation: processed feed notifications wake recovery; confirmed blocks are fetched off-loop; the existing CPI-first decoder dispatches successful transactions in block order; feed observation metadata is attached where retained; failed chain transactions are skipped; fetch/dispatch failures and overflow are reported. No signing or transaction submission was introduced.
+
+**Remaining blockers, not solved by PR #83:**
+- No confirmed-slot watermark or robust cross-slot reorder/continuity reconciliation. Queue processing order can reflect notification arrival, not a guaranteed complete chronological stream.
+- Queue overflow and RPC failures are reported but do not automatically retry/backfill missed slots; a coverage gap remains.
+- Recovery observation retention is bounded and no restart persistence of coordinator state is established.
+- This forward Sniper event path does not yet establish the four shortlisted strategy adapters connected to independent generic virtual wallets, order/fill lifecycle and durable ledger state.
+- The manual paper-observation workflow invokes `python -m pumpbot.sniper`; it is not yet proof of the four-strategy executable-value simulator acceptance criteria above.
+
+Therefore **confirmed-slot recovery is merged; one-hour four-lane paper observation remains NOT READY**. Next work is gap-safe stream ordering/backfill and end-to-end signal-to-virtual-order wiring plus durable state/artifacts. Do not repeat strategy sweeps.
