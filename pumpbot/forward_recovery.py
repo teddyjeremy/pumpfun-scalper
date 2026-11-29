@@ -119,6 +119,11 @@ class ForwardSlotRecovery:
                 transactions = block.get("transactions") or []
                 dispatched = 0
                 for transaction_index, transaction in enumerate(transactions):
+                    meta = transaction.get("meta") or {}
+                    if meta.get("err") is not None:
+                        self._emit("confirmed_failed_transaction_skipped",
+                                   slot=slot, transaction_index=transaction_index)
+                        continue
                     tx = transaction.get("transaction") or {}
                     signatures = tx.get("signatures") or []
                     if not signatures:
