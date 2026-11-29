@@ -72,6 +72,8 @@ class ForwardSlotRecovery:
             self.completed_slots.update(int(x) for x in ledger.get("completed_slots", []))
             self.unresolved_slots.update(int(x) for x in ledger.get("unresolved_slots", []))
             self.coverage_ranges.extend(ledger.get("coverage_ranges", []))
+            for completed_slot in self.completed_slots:
+                self.processed_slots[completed_slot] = True
         self.api_key = api_key
         self.dispatch = dispatch
         self.telemetry = telemetry
