@@ -206,3 +206,10 @@ This does **not** establish exactly-once delivery: a process crash between callb
 ### CI syntax-fix incident — 2026-11-29
 
 Two consecutive CI attempts failed during test collection because literal escaped newline sequences were inadvertently committed in `pumpbot/forward_recovery.py`. The initial syntax defect in the recovery-ledger method was corrected, but the subsequent CI logs identified two remaining escaped-newline sequences in the terminal quarantine assignment and shutdown summary dictionary. Both have now been replaced with real line breaks in commit `b2a28643b0fc66cb117149b2290e29f351e06a9`. The event-driven simulation workflow succeeded on the prior commit, while Python tests and replay tests failed during collection. New CI results for the corrected head have not yet been confirmed. Do not consider the fix validated until the workflows rerun and pass.
+
+
+### Post-fix source audit — ledger integration defect identified (2026-11-29)
+
+Inspection of the current `pumpbot/forward_recovery.py` head shows that the persistent `dispatched_signatures` set is loaded and serialized, but the shown notification worker and `reconcile_range()` do not consistently consult it or populate it after successful dispatch. The restart/idempotency test therefore does not establish signature-ledger protection in the production paths. In addition, the range reconciler bypasses the notification worker's dispatch-failure quarantine/statistics path, and the range reconciliation cursor advances to `end_slot` after iterating the helper's produced-slot list without a durable per-slot coverage record. The worker and range path remain separate and can race or duplicate downstream dispatch.
+
+This is a source-level finding, not a CI failure. The latest head still has no verified new CI run available from the GitHub workflow-run lookup. The current status remains **NOT READY**. Required correction is a single authoritative serialized slot processor, with durable success/failure records and recovery replay semantics; do not rely on the existing signature ledger as an idempotency guarantee until its actual use is tested in both paths.
