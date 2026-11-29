@@ -261,3 +261,28 @@ def test_dispatch_signature_ledger_persists_across_recovery_instances(tmp_path, 
         worker.cancel(); await asyncio.gather(worker, return_exceptions=True)
     asyncio.run(scenario())
     assert len(calls) == 1
+
+
+def test_range_reconciliation_rejects_invalid_slot_result_without_watermark_advance():
+    async def scenario():
+        c=forward_recovery.ForwardSlotRecovery("key",lambda *a:None,
+            fetcher=lambda *a,**kw:{"transactions":[]},
+            slot_range_fetcher=lambda *args:[31,31],initial_watermark=30)
+        try:
+            await c.reconcile_range(31)
+        except RuntimeError:
+            pass
+        else:
+            assert False, "duplicate slots must be rejected"
+        assert c.watermark == 30
+    asyncio.run(scenario())
+
+
+def test_retry_unresolved_requeues_bounded_slots():
+    c=forward_recovery.ForwardSlotRecovery("key",lambda *a:None,
+        fetcher=lambda *a,**kw:{"transactions":[]},max_pending_slots=2)
+    c.unresolved_slots.update([4,5,6])
+    queued=c.retry_unresolved(limit=2)
+    assert queued == [4,5]
+    assert c.pending_slots == {4,5}
+    assert c.unresolved_slots == {4,5,6}
