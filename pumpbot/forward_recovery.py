@@ -34,6 +34,7 @@ class ForwardSlotRecovery:
         slot_range_fetcher: Callable | None = None,
         continuity_state_path: str | None = None,
         initial_watermark: int | None = None,
+        recovery_state_path: str | None = None,
     ):
         if (max_pending_slots < 1 or retained_signatures < 1 or retained_slots < 1
                 or max_fetch_attempts < 1 or retry_base_seconds < 0):
@@ -57,6 +58,14 @@ class ForwardSlotRecovery:
             if isinstance(saved_wm, int) and not isinstance(saved_wm, bool) and saved_wm >= 0:
                 if self.watermark is None or saved_wm > self.watermark:
                     self.watermark = saved_wm
+        self.recovery_state_path = recovery_state_path or (continuity_state_path + ".ledger.json" if continuity_state_path else None)
+        self.dispatched_signatures: set[str] = set()
+        self.quarantined_slots: set[int] = set()
+        if self.recovery_state_path and os.path.exists(self.recovery_state_path):
+            with open(self.recovery_state_path, "r", encoding="utf-8") as ledger_file:
+                ledger = json.load(ledger_file)
+            self.dispatched_signatures.update(str(x) for x in ledger.get("dispatched_signatures", []))
+            self.quarantined_slots.update(int(x) for x in ledger.get("quarantined_slots", []))
         self.api_key = api_key
         self.dispatch = dispatch
         self.telemetry = telemetry
@@ -144,7 +153,7 @@ class ForwardSlotRecovery:
                     await asyncio.sleep(delay)
         raise last_error
 
-    def _save_watermark(self):
+    def _save_recovery_ledger(self):\n        if not self.recovery_state_path:\n            return\n        os.makedirs(os.path.dirname(os.path.abspath(self.recovery_state_path)), exist_ok=True)\n        tmp = self.recovery_state_path + ".tmp"\n        with open(tmp, "w", encoding="utf-8") as handle:\n            json.dump({"dispatched_signatures": sorted(self.dispatched_signatures), "quarantined_slots": sorted(self.quarantined_slots), "updated_ms": int(time.time()*1000)}, handle)\n            handle.flush()\n            os.fsync(handle.fileno())\n        os.replace(tmp, self.recovery_state_path)\n\n    def _save_watermark(self):
         if not self.continuity_state_path or self.watermark is None:
             return
         os.makedirs(os.path.dirname(os.path.abspath(self.continuity_state_path)), exist_ok=True)
@@ -265,7 +274,7 @@ class ForwardSlotRecovery:
                     dispatched += 1
 
                 if dispatched < 0:
-                    self.processed_slots[slot] = False  # terminally quarantined; never replay a partial slot
+                    self.processed_slots[slot] = False  # terminally quarantined\n                    self.quarantined_slots.add(slot)\n                    self._save_recovery_ledger()
                     self.processed_slots.move_to_end(slot)
                     while len(self.processed_slots) > self.retained_slots:
                         self.processed_slots.popitem(last=False)
@@ -299,5 +308,5 @@ class ForwardSlotRecovery:
             "pending_slots": sorted(self.pending_slots),
             "queued_slots_at_shutdown": queued,
             "unresolved_slots_at_shutdown": unresolved,
-            "queue_capacity": self.queue.maxsize,
+            "queue_capacity": self.queue.maxsize,\n            "quarantined_slots": sorted(self.quarantined_slots),\n            "persisted_signature_count": len(self.dispatched_signatures),
         }
