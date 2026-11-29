@@ -201,3 +201,14 @@ def test_dispatch_failure_quarantines_slot_and_worker_continues(monkeypatch):
     asyncio.run(scenario())
     assert seen == ["sig-good"]
     assert any(item["status"] == "canonical_event_dispatch_failed" for item in telemetry)
+
+
+def test_confirmed_slot_range_helper_excludes_skipped_slots():
+    from pumpbot.slot_order import fetch_confirmed_slots
+    import json
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self,*args): pass
+        def read(self): return json.dumps({"result":[100,102,104]}).encode()
+    slots=fetch_confirmed_slots(100,104,"key",opener=lambda *args,**kwargs:Response())
+    assert slots == [100,102,104]
