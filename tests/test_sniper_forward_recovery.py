@@ -66,6 +66,7 @@ def test_failed_confirmed_slot_is_quarantined_and_worker_survives(monkeypatch):
         coordinator = forward_recovery.ForwardSlotRecovery(
             "test-key", lambda *args: seen.append(args),
             telemetry=telemetry.append, fetcher=fetcher,
+            max_fetch_attempts=2, retry_base_seconds=0,
         )
         coordinator.enqueue([], "sig-fail", 10, 1.0)
         coordinator.enqueue([], "sig-ok", 11, 2.0)
@@ -75,11 +76,50 @@ def test_failed_confirmed_slot_is_quarantined_and_worker_survives(monkeypatch):
         await asyncio.gather(worker, return_exceptions=True)
         report = await coordinator.stop()
         assert report["fetch_failures"] == 1
+        assert report["fetch_retry_attempts"] == 1
+        assert report["terminal_fetch_failures"] == 1
         assert report["slots_recovered"] == 1
 
     asyncio.run(scenario())
     assert [item[1] for item in seen] == ["sig-ok"]
+    assert any(item["status"] == "confirmed_block_fetch_retry" for item in telemetry)
     assert any(item["status"] == "confirmed_block_fetch_failed" for item in telemetry)
+
+
+
+def test_confirmed_slot_fetch_retries_and_recovers_on_transient_error(monkeypatch):
+    monkeypatch.setattr(forward_recovery, "events_from_transaction", lambda tx: [("create", {"mint": "mint"})])
+    seen = []
+    telemetry = []
+    attempts = 0
+
+    def fetcher(slot, api_key, delay_seconds=0):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("temporary RPC failure")
+        return {"transactions": [_transaction("sig-recovered")]}
+
+    async def scenario():
+        coordinator = forward_recovery.ForwardSlotRecovery(
+            "test-key", lambda *args: seen.append(args),
+            telemetry=telemetry.append, fetcher=fetcher,
+            max_fetch_attempts=3, retry_base_seconds=0,
+        )
+        coordinator.enqueue([], "sig-recovered", 12, 1.0)
+        worker = asyncio.create_task(coordinator.run())
+        await asyncio.wait_for(coordinator.queue.join(), timeout=2)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        report = await coordinator.stop()
+        assert report["fetch_retry_attempts"] == 1
+        assert report["slots_recovered"] == 1
+        assert report["terminal_fetch_failures"] == 0
+
+    asyncio.run(scenario())
+    assert attempts == 2
+    assert [item[1] for item in seen] == ["sig-recovered"]
+    assert any(item["status"] == "confirmed_block_fetch_retry" for item in telemetry)
 
 
 def test_recovery_queue_is_bounded_and_reports_overflow():
