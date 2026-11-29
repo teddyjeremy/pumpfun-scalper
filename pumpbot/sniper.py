@@ -14,6 +14,7 @@ from .transaction_intel import TransactionAwareLane, build_transaction_summaries
 from .confirmation_lane import HighConvictionConfirmationLane
 from .cluster_wallet_guard import ClusterPortfolioWalletGuard
 from .latency_research import LatencyAwareWalletGuard
+from .sniper_event_audit import Envelope, EventIntegrityAudit
 
 DISCOVERY_SECONDS = int(os.environ.get("SNIPER_DISCOVERY_SECONDS", "3600"))
 TAIL_SECONDS = int(os.environ.get("SNIPER_TAIL_SECONDS", "600"))
@@ -65,6 +66,8 @@ class Sniper:
         self.cfg = cfg
         self.started = time.time()
         self.j = Journal(cfg.data_dir, "sniper")
+        self.event_audit = EventIntegrityAudit()
+        self.audit_issue_events = 0
         self.launches: dict[str, Launch] = {}
         self.wallet = START_WALLET_USD
         self.open_mint: str | None = None
@@ -145,7 +148,20 @@ class Sniper:
         self.stats["skips"][reason] = self.stats["skips"].get(reason, 0) + 1
 
     def on_events(self, events, signature, slot, received_at):
-        for kind, ev in events:
+        # Audit decoded event envelopes before strategy processing; retain received order.
+        received_ms = int(received_at * 1000)
+        for event_index, (kind, ev) in enumerate(events):
+            audit_record = self.event_audit.ingest(Envelope(
+                signature=str(signature or ""), slot=slot, received_ms=received_ms,
+                event_index=event_index, event_type=str(kind), mint=ev.get("mint"),
+            ))
+            self.j.write("sniper_event_audit", audit_record)
+            if audit_record["issues"]:
+                self.audit_issue_events += 1
+                self.j.write("sniper_event_audit_issues", {
+                    "signature": signature, "slot": slot, "event_index": event_index,
+                    "issues": audit_record["issues"], "mint": ev.get("mint"),
+                })
             if kind == "create":
                 mint = ev["mint"]
                 if mint in self.launches or received_at > self.started + DISCOVERY_SECONDS:
