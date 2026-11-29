@@ -1,0 +1,108 @@
+"""Causal, paper-only execution primitives for forward event observations."""
+from __future__ import annotations
+from dataclasses import dataclass, asdict
+import json, os, math
+
+@dataclass
+class Intent:
+    lane: str
+    mint: str
+    side: str
+    created_ms: int
+    delay_ms: int
+    amount_quote: float
+    trigger: str = "signal"
+    expires_ms: int = 3000
+
+@dataclass
+class Fill:
+    lane: str
+    mint: str
+    side: str
+    intent_ms: int
+    fill_ms: int
+    slot: int
+    quote_amount: float
+    token_amount: float
+    price: float
+    fees_quote: float
+    gas_quote: float
+    event_signature: str = ""
+    status: str = "filled"
+
+class VirtualWallet:
+    """Independent wallet; reserve-derived fills are reference fills, not chain execution."""
+    def __init__(self, lane: str, initial_quote: float, gas_quote: float=0.00002):
+        if not math.isfinite(initial_quote) or initial_quote < 0 or not math.isfinite(gas_quote) or gas_quote < 0:
+            raise ValueError("Balances and gas must be finite and nonnegative")
+        self.lane=lane; self.initial=float(initial_quote); self.balance=float(initial_quote)
+        self.gas_quote=float(gas_quote); self.position=None; self.orders=[]; self.fills=[]
+        self.realized=0.0; self.closed=0; self.pending=None
+
+    def submit(self, intent: Intent):
+        if (intent.side not in ("buy","sell") or not all(math.isfinite(x) for x in
+            (intent.amount_quote,intent.delay_ms,intent.expires_ms,intent.created_ms)) or
+            intent.amount_quote < 0 or intent.delay_ms < 0 or intent.expires_ms < 0):
+            return False
+        if self.pending or (intent.side=="buy" and self.position) or (intent.side=="sell" and not self.position):
+            return False
+        self.pending=intent
+        return True
+
+    def event(self, ev: dict, received_ms: int, slot: int, signature: str=""):
+        i=self.pending
+        if not i or ev.get("mint")!=i.mint: return None
+        deadline=i.created_ms+i.delay_ms+i.expires_ms
+        if received_ms>deadline:
+            self.pending=None
+            return {"status":"expired","reason":"order_window_elapsed"}
+        if received_ms<i.created_ms+i.delay_ms: return None
+        q=float(ev.get("quote_reserves") or ev.get("virtual_sol_reserves") or 0)
+        t=float(ev.get("token_reserves") or ev.get("virtual_token_reserves") or 0)
+        if not math.isfinite(q) or not math.isfinite(t) or q<=0 or t<=0: return None
+        fee_bps=max(0.0,float(ev.get("fee_bps",0))+float(ev.get("creator_fee_bps",0)))
+        if not math.isfinite(fee_bps) or fee_bps>=10000:
+            self.pending=None
+            return {"status":"rejected","reason":"invalid_fee_rate"}
+        fee=fee_bps/10000
+        if i.side=="buy":
+            spend=i.amount_quote
+            if spend<=0 or spend+self.gas_quote>self.balance:
+                self.pending=None; return {"status":"rejected","reason":"insufficient_virtual_balance"}
+            net_input=spend*(1-fee)
+            tokens=t*net_input/(q+net_input)
+            if tokens<=0: return None
+            self.balance-=spend+self.gas_quote
+            f=Fill(i.lane,i.mint,"buy",i.created_ms,received_ms,slot,spend,tokens,spend/tokens,spend*fee,self.gas_quote,signature)
+            self.position={"mint":i.mint,"tokens":tokens,"cost":spend+self.gas_quote,"entry_price":spend/tokens,"entry_ms":received_ms}
+        else:
+            pos=self.position
+            if not pos or pos["mint"]!=i.mint:
+                self.pending=None; return {"status":"rejected","reason":"position_mismatch"}
+            tokens=pos["tokens"]
+            gross=q*tokens/(t+tokens)
+            fee_quote=gross*fee
+            net=gross-fee_quote-self.gas_quote
+            self.balance+=net
+            pnl=net-pos["cost"]
+            f=Fill(i.lane,i.mint,"sell",i.created_ms,received_ms,slot,gross,tokens,gross/tokens if tokens else 0,fee_quote,self.gas_quote,signature)
+            self.realized+=pnl; self.closed+=1
+            self.position=None
+        record=asdict(f)
+        if i.side=="sell": record["pnl_quote"]=pnl
+        self.fills.append(record); self.pending=None
+        return record
+
+    def summary(self):
+        sells=[x for x in self.fills if x["side"]=="sell"]
+        wins=sum(x.get("pnl_quote",0)>0 for x in sells)
+        return {"lane":self.lane,"starting_balance":self.initial,"balance":self.balance,
+                "realized_pnl":self.realized,"closed_trades":self.closed,"wins":wins,
+                "open_position":self.position,"pending_order":asdict(self.pending) if self.pending else None,
+                "fills":self.fills}
+
+class JSONL:
+    def __init__(self,path): self.path=path
+    def write(self,obj):
+        os.makedirs(os.path.dirname(self.path) or ".",exist_ok=True)
+        with open(self.path,"a",encoding="utf8") as f: f.write(json.dumps(obj,sort_keys=True)+"\n")
