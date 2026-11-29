@@ -1,4 +1,4 @@
-from pumpbot.live_exec_sim import Intent, VirtualWallet
+from pumpbot.live_exec_sim import Intent, VirtualWallet, JSONL
 
 def ev(mint="M",q=100,t=1000):
     return {"mint":mint,"quote_reserves":q,"token_reserves":t,"fee_bps":100,"creator_fee_bps":50}
@@ -34,8 +34,15 @@ def test_expiry_does_not_trigger_early():
     assert w.event(ev(),1050,2) is None
     assert w.pending is not None
 
-def test_rejects_invalid_intent_and_fee():
+def test_invalid_intent_and_fee_rejection():
     w=VirtualWallet("A",10)
     assert not w.submit(Intent("A","M","buy",1000,-1,1))
     w.submit(Intent("A","M","buy",1000,0,1))
-    assert w.event({"mint":"M","quote_reserves":1,"token_reserves":1,"fee_bps":10000},1000,1) is None
+    result=w.event({"mint":"M","quote_reserves":1,"token_reserves":1,"fee_bps":10000},1000,1)
+    assert result["status"]=="rejected" and w.pending is None
+
+def test_jsonl_writes_actual_newline(tmp_path):
+    path=tmp_path/"events.jsonl"
+    writer=JSONL(str(path))
+    writer.write({"x":1}); writer.write({"x":2})
+    assert path.read_text().splitlines()==['{"x": 1}','{"x": 2}']
