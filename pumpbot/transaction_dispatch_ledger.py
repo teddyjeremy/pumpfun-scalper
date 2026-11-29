@@ -26,13 +26,13 @@ class TransactionDispatchLedger:
             if not isinstance(raw, dict) or raw.get("schema_version") != 1 or not isinstance(raw.get("records"), dict):
                 raise ValueError("invalid dispatch ledger")
             for key, record in raw["records"].items():
-                if not isinstance(key, str) or not isinstance(record, dict) or record.get("state") not in ("claimed", "completed", "conflict"):
+                if not isinstance(key, str) or not isinstance(record, dict) or record.get("state") not in ("claimed", "completed", "conflict", "quarantined"):
                     raise ValueError("invalid dispatch ledger record")
                 digest = record.get("digest")
                 if not isinstance(digest, str) or len(digest) != 64:
                     raise ValueError("invalid dispatch ledger digest")
                 self.records[key] = record
-            if len(self.records) > capacity:
+            # Any claim left behind by a previous process is ambiguous: callback\n            # effects may have happened before the crash. Quarantine on startup.\n            stale_claims = [key for key, rec in self.records.items() if rec["state"] == "claimed"]\n            for key in stale_claims:\n                self.records[key]["state"] = "quarantined"\n            if stale_claims:\n                self._persist()\n            if len(self.records) > capacity:
                 raise ValueError("ledger exceeds configured capacity; explicit reconciliation required")
 
     @staticmethod
