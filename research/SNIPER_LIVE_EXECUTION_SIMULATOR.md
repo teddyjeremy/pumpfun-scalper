@@ -112,7 +112,7 @@ Before adding code, check the existing implementations and tests named in this d
 
 ## Feed-to-canonical-event integration update — 2026-11-29
 
-Implementation is on branch `feature/sniper-canonical-feed-events`; it is not merged or observation-ready yet.
+Implemented and merged via PR #82 (merge commit `67ca7c342ac1f5b76ac7228a95bcb2bc5a0511b3`). The full Python test workflow and compile step passed on the merge commit. This feed/event-handling increment is merged; the overall forward observer is not yet observation-ready.
 
 - `Feed` now fingerprints each successful notification's log payload by SHA-256 while deduplicating signatures across configured endpoints.
 - Exact repeated signature/payload pairs are counted as duplicate notifications.
