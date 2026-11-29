@@ -56,3 +56,10 @@ Tests cover delay eligibility, mint matching, lifecycle, accounting output, fee 
 ## Feed telemetry foundation (added; not yet observation-ready)
 
 `pumpbot/feed.py` now reports endpoint connect/disconnect, reconnect gaps, duplicate signatures, signatures without decoded events, notification counts, per-endpoint message counts, decoded event counts and last-message timestamps through a callback. Sniper journals these records. This is operational telemetry, not completeness verification: websocket `logsSubscribe` still lacks historical catch-up, provider completeness guarantees, transaction-level CPI recovery for this intake path, and slot continuity reconciliation. Processed-commitment logs and upstream signature deduplication can suppress/omit data. Four paper portfolios remain unwired; no observation session should be interpreted as started.
+
+
+## Cross-provider feed coverage tracker
+
+A bounded tracker records signature observations by provider, per-provider slot ranges, repeated delivery and cross-provider matches. It explicitly labels slot ranges as observed bounds rather than proof of complete coverage. It cannot discover unseen transactions, prove continuity, or recover transactions. It is an intake audit adjunct, not a strategy input or execution feed.
+
+A reconnect fix also ensures that clean websocket closure is treated as interruption, with retry backoff rather than immediately reconnecting in a tight loop.
