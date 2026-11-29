@@ -229,3 +229,8 @@ Remaining blockers: queue worker and range reconciliation still are not one seri
 The PR #87 notification worker and watermark range reconciler now use the coordinator's shared asyncio reconciliation lock, preventing their normal processing paths from concurrently dispatching slot transactions. Worker slot processing was refactored into a helper under the lock; range fetch failures now persist the slot as unresolved before propagating failure.
 
 Head commits: `f23eeac08ac420f50c4dc52a9c089775ced24c55` (serialized worker) and `fe9475d0f9ac9f94500b745c736ac0ebf723e386` (persist range fetch failures). This source increment is not yet CI-verified. Review/test concerns remain, including automatic repair of unresolved/overflow slots, per-slot coverage completeness before watermark advancement, and crash atomicity around downstream dispatch versus ledger persistence. **NOT READY**.
+
+
+### Slot-result validation and bounded repair enqueue — 2026-11-29 (CI pending)
+
+PR #87 now validates range-fetcher output type, slot types, bounds and duplicates before processing, and adds a bounded `retry_unresolved(limit)` method that requeues unresolved slots into the existing worker queue. Tests were added for malformed/duplicate range output and bounded repair queueing. This does not constitute automatic repair scheduling: the method requires a caller to invoke it, and integrity coverage/watermark certification remains unresolved. CI pending for these commits. **NOT READY**.
