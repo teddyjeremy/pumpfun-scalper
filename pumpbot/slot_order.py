@@ -446,3 +446,25 @@ def reconstruct_slot_order(
     with open(os.path.join(out_dir, "sniper_slot_order_reconstruction.md"), "w", encoding="utf-8") as handle:
         handle.write("\n".join(lines) + "\n")
     return report
+
+
+def fetch_confirmed_slots(start_slot: int, end_slot: int, api_key: str, *, opener: Callable = urllib.request.urlopen) -> list[int]:
+    """Return produced confirmed slots in an inclusive range (skipped slots excluded)."""
+    if isinstance(start_slot, bool) or isinstance(end_slot, bool) or start_slot < 1 or end_slot < start_slot:
+        raise ValueError("invalid confirmed slot range")
+    url = f"https://mainnet.helius-rpc.com/?api-key={api_key}"
+    payload = {"jsonrpc":"2.0", "id":start_slot, "method":"getBlocks", "params":[start_slot, end_slot, {"commitment":"confirmed"}]}
+    request = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers={"Content-Type":"application/json"}, method="POST")
+    with opener(request, timeout=40) as response:
+        body=json.loads(response.read().decode("utf-8"))
+    if body.get("error"):
+        raise RuntimeError(f"getBlocks RPC error: {body['error']}")
+    result=body.get("result")
+    if not isinstance(result,list):
+        raise RuntimeError("getBlocks returned an invalid result")
+    slots=[]
+    for slot in result:
+        if isinstance(slot,bool) or not isinstance(slot,int) or slot < start_slot or slot > end_slot:
+            raise RuntimeError("getBlocks returned invalid slot data")
+        slots.append(slot)
+    return sorted(set(slots))
