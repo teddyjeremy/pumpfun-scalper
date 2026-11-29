@@ -72,8 +72,6 @@ class ForwardSlotRecovery:
             self.completed_slots.update(int(x) for x in ledger.get("completed_slots", []))
             self.unresolved_slots.update(int(x) for x in ledger.get("unresolved_slots", []))
             self.coverage_ranges.extend(ledger.get("coverage_ranges", []))
-            for completed_slot in self.completed_slots:
-                self.processed_slots[completed_slot] = True
         self.api_key = api_key
         self.dispatch = dispatch
         self.telemetry = telemetry
@@ -83,6 +81,8 @@ class ForwardSlotRecovery:
         self.in_flight_slot: int | None = None
         self.observations: OrderedDict[str, dict] = OrderedDict()
         self.processed_slots: OrderedDict[int, bool] = OrderedDict()
+        for completed_slot in self.completed_slots:
+            self.processed_slots[completed_slot] = True
         self.retained_signatures = retained_signatures
         self.retained_slots = retained_slots
         self.max_fetch_attempts = max_fetch_attempts
