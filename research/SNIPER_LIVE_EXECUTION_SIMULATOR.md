@@ -180,3 +180,16 @@ Verified implementation: processed feed notifications wake recovery; confirmed b
 - The manual paper-observation workflow invokes `python -m pumpbot.sniper`; it is not yet proof of the four-strategy executable-value simulator acceptance criteria above.
 
 Therefore **confirmed-slot recovery is merged; one-hour four-lane paper observation remains NOT READY**. Next work is gap-safe stream ordering/backfill and end-to-end signal-to-virtual-order wiring plus durable state/artifacts. Do not repeat strategy sweeps.
+
+
+## Wallet snapshot persistence merged — PR #91 (2026-11-29)
+
+PR #91 was merged to main as `d22cba0bc9c9808630d42feb95f4ddf17ffafc98` after Python tests and research replay tests passed. It adds local virtual-wallet snapshot persistence, atomic JSON replacement and validation of restored financial/position/pending/history state. This is a component-level improvement only: the four Sniper shortlist lanes are not yet wired to these wallet snapshots and restart acceptance for the full event-to-fill pipeline is not established.
+
+## PR #87 continuity branch audit against updated main
+
+PR #87 (`feat/confirmed-slot-continuity-recovery`) is 22 commits ahead of its merge base and one commit behind updated main (PR #91). It is not yet integrated or verified against the updated main. The branch's recovery ledger and watermark implementation is still preliminary. Dispatch callback failure can occur after partial downstream application; signature persistence only follows successful callback completion, so a restart/retry can duplicate partial downstream effects. A failed slot blocks watermark advancement but does not itself establish atomic lane-side effects or an automatic durable repair process. Quarantine, signatures and slot completion need consistent recovery semantics, bounded retention/reconciliation, and end-to-end idempotent dispatch acceptance before merging. Treat PR #87 as validation-pending; do not merge it or claim continuity guarantees based on component tests alone.
+
+## Current gate
+
+**One-hour four-lane paper observation remains NOT READY.** The next work must establish event-level stable idempotency, crash-safe lane application or an equivalent replay-safe protocol, restart-safe gap repair and confirmed coverage, integration of the four shortlisted strategy adapters with four independent persisted virtual wallets, and acceptance tests for duplicate/conflict/partial dispatch, ordering, gaps, restart, overflow, RPC failures, and fill accounting. The observation must remain paper-only.
