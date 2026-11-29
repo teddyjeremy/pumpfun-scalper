@@ -313,6 +313,7 @@ class ForwardSlotRecovery:
             self.processed_slots[slot] = True
             self.completed_slots.add(slot)
             self.unresolved_slots.discard(slot)
+            self.quarantined_slots.discard(slot)
             self._save_recovery_ledger()
         except asyncio.CancelledError:
             self.unresolved_slots.add(slot)
