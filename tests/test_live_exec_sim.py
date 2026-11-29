@@ -1,4 +1,3 @@
-import pytest
 from pumpbot.live_exec_sim import Intent, VirtualWallet
 
 def ev(mint="M",q=100,t=1000):
@@ -11,7 +10,7 @@ def test_no_fill_before_delay_or_wrong_mint():
     assert w.event(ev(),1499,1) is None
     assert w.event(ev(),1500,1)
 
-def test_entry_exit_are_market_event_fills_and_costs():
+def test_entry_exit_lifecycle_costs_and_profit():
     w=VirtualWallet("A",10,gas_quote=.001)
     assert w.submit(Intent("A","M","buy",1000,100,1))
     buy=w.event(ev(),1100,10,"sig1")
@@ -20,9 +19,23 @@ def test_entry_exit_are_market_event_fills_and_costs():
     assert w.submit(Intent("A","M","sell",2000,100,0))
     sell=w.event(ev(q=120,t=1000),2100,11,"sig2")
     assert sell["side"]=="sell" and sell["gas_quote"]==.001
-    assert not w.position and w.closed==1
+    assert "pnl_quote" in sell and not w.position and w.closed==1
+    assert w.summary()["wins"] in (0,1)
 
-def test_expired_order_does_not_fill():
+def test_expiry_clears_pending_even_before_delay_window():
     w=VirtualWallet("A",10)
     w.submit(Intent("A","M","buy",1000,100,1,expires_ms=500))
-    assert w.event(ev(),1601,2) is None
+    assert w.event(ev(),1601,2)["status"]=="expired"
+    assert w.pending is None
+
+def test_expiry_does_not_trigger_early():
+    w=VirtualWallet("A",10)
+    w.submit(Intent("A","M","buy",1000,100,1,expires_ms=500))
+    assert w.event(ev(),1050,2) is None
+    assert w.pending is not None
+
+def test_rejects_invalid_intent_and_fee():
+    w=VirtualWallet("A",10)
+    assert not w.submit(Intent("A","M","buy",1000,-1,1))
+    w.submit(Intent("A","M","buy",1000,0,1))
+    assert w.event({"mint":"M","quote_reserves":1,"token_reserves":1,"fee_bps":10000},1000,1) is None
