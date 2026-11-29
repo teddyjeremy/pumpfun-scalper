@@ -6,6 +6,7 @@ they are only ever logged redacted.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import time
 from collections import OrderedDict
@@ -19,15 +20,17 @@ PUMP_PROGRAM = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
 
 
 class Feed:
-    def __init__(self, urls: list[str], on_events, log=print, on_telemetry=None):
+    def __init__(self, urls: list[str], on_events, log=print, on_telemetry=None, include_source_metadata=False):
         self.urls, self.on_events, self.log = urls, on_events, log
         self.on_telemetry = on_telemetry
+        self.include_source_metadata = include_source_metadata
         self.seen: OrderedDict = OrderedDict()
         self.last_msg: dict[str, float] = {}
         self.msgs: dict[str, int] = {}
         self.connections: dict[str, int] = {}
         self.disconnects: dict[str, int] = {}
         self.duplicates = 0
+        self.conflicting_duplicate_signatures = 0
         self.signatures = 0
         self.decoded_events = 0
         self.notification_count = 0
@@ -42,17 +45,30 @@ class Feed:
     def snapshot(self):
         return {"endpoint_messages": dict(self.msgs), "connections": dict(self.connections),
                 "disconnects": dict(self.disconnects), "duplicate_signatures": self.duplicates,
+                "conflicting_duplicate_signatures": self.conflicting_duplicate_signatures,
                 "unique_signatures": self.signatures, "decoded_events": self.decoded_events,
                 "notifications": self.notification_count, "last_message_epoch": dict(self.last_msg)}
 
-    def _dedupe(self, sig: str) -> bool:
-        if sig in self.seen:
-            return False
-        self.seen[sig] = 1
+    @staticmethod
+    def _payload_fingerprint(logs: list[str]) -> str:
+        payload = json.dumps(logs or [], ensure_ascii=False, separators=(",", ":"), default=str)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    def _classify_signature(self, sig: str, fingerprint: str) -> str:
+        """Classify a signature across providers without replaying conflicting payloads."""
+        previous = self.seen.get(sig)
+        if previous is not None:
+            self.seen.move_to_end(sig)
+            return "duplicate" if previous == fingerprint else "conflict"
+        self.seen[sig] = fingerprint
         if len(self.seen) > 200_000:
             for _ in range(20_000):
                 self.seen.popitem(last=False)
-        return True
+        return "new"
+
+    def _dedupe(self, sig: str) -> bool:
+        # Backward-compatible helper used by existing tests.
+        return self._classify_signature(sig, "") == "new"
 
     async def _one(self, url: str):
         name = redact(url)
@@ -85,16 +101,30 @@ class Feed:
                         if not sig:
                             self._telemetry(name, "notification_without_signature")
                             continue
-                        if not self._dedupe(sig):
+                        logs = v.get("logs") or []
+                        fingerprint = self._payload_fingerprint(logs)
+                        classification = self._classify_signature(sig, fingerprint)
+                        if classification == "duplicate":
                             self.duplicates += 1
-                            self._telemetry(name, "duplicate_signature", signature=sig)
+                            self._telemetry(name, "duplicate_signature", signature=sig, payload_fingerprint=fingerprint)
+                            continue
+                        if classification == "conflict":
+                            self.conflicting_duplicate_signatures += 1
+                            self._telemetry(name, "conflicting_duplicate_signature", signature=sig,
+                                            first_payload_fingerprint=self.seen.get(sig),
+                                            conflicting_payload_fingerprint=fingerprint,
+                                            action="quarantined_not_forwarded")
                             continue
                         self.signatures += 1
-                        evs = events_from_logs(v.get("logs") or [])
+                        evs = events_from_logs(logs)
                         if evs:
                             self.decoded_events += len(evs)
-                            self.on_events(evs, sig, (res.get("context") or {}).get("slot"), recv)
-                            self._telemetry(name, "decoded", signature=sig, slot=(res.get("context") or {}).get("slot"), event_count=len(evs))
+                            context_slot = (res.get("context") or {}).get("slot")
+                            if self.include_source_metadata:
+                                self.on_events(evs, sig, context_slot, recv, name)
+                            else:
+                                self.on_events(evs, sig, context_slot, recv)
+                            self._telemetry(name, "decoded", signature=sig, slot=context_slot, event_count=len(evs))
                         else:
                             self._telemetry(name, "signature_no_decoded_events", signature=sig)
                     # A clean websocket close is still a feed interruption; retry and account for it.
