@@ -52,7 +52,8 @@ def test_confirmed_slot_dispatches_cpi_only_transactions_in_block_order(monkeypa
     assert seen[1][5]["order_source"] == "helius_getBlock_confirmed"
 
 
-def test_failed_confirmed_slot_is_quarantined_and_worker_survives():
+def test_failed_confirmed_slot_is_quarantined_and_worker_survives(monkeypatch):
+    monkeypatch.setattr(forward_recovery, "events_from_transaction", lambda tx: [("create", {"mint": "mint"})])
     telemetry = []
     seen = []
 
