@@ -216,3 +216,10 @@ PR #87 (`6ddc62baea6d633f7bf408968088486ba10f4a4f`) still passes its prior Pytho
 - The worker tracks signatures claimed in the current process to prevent a duplicate callback attempt after an in-process callback failure.
 - Added regression coverage for repeated signature dispatch across slots and ambiguous claims recovered from a prior process.
 - Important: this remains a fail-closed at-most-once attempt boundary, not an atomic lane transaction. A callback that partially mutates lanes before failing remains ambiguous and is quarantined; lane-level rollback/reconciliation is not provided. A completed ledger record only confirms callback return, not atomic wallet state persistence. CI and runtime observation must validate this change before use.
+
+
+### CI correction follow-up — 2026-11-29
+
+- The first PR #94 CI run exposed a regression-fixture issue: the restart-quarantine test's transaction fixture did not decode to an event, so it never exercised the ledger. The test now supplies a deterministic decoded event matching the pre-existing claim.
+- Hardened the coordinator: a repeated signature already claimed during this process now quarantines the slot instead of silently continuing and counting the slot as recovered.
+- CI rerun is pending. Do not consider PR #94 verified or merge until both Python and replay workflows pass.
