@@ -234,3 +234,8 @@ Head commits: `f23eeac08ac420f50c4dc52a9c089775ced24c55` (serialized worker) and
 ### Slot-result validation and bounded repair enqueue — 2026-11-29 (CI pending)
 
 PR #87 now validates range-fetcher output type, slot types, bounds and duplicates before processing, and adds a bounded `retry_unresolved(limit)` method that requeues unresolved slots into the existing worker queue. Tests were added for malformed/duplicate range output and bounded repair queueing. This does not constitute automatic repair scheduling: the method requires a caller to invoke it, and integrity coverage/watermark certification remains unresolved. CI pending for these commits. **NOT READY**.
+
+
+### Quarantine-state cleanup on repaired slot — CI pending (2026-11-29)
+
+Successful worker recovery now clears the slot's quarantine marker as well as unresolved state; a regression test exercises failed dispatch followed by bounded requeue and successful recovery. Latest PR #87 head is pending validation. **NOT READY**.
