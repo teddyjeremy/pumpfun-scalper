@@ -22,3 +22,13 @@ def test_capacity_eviction_is_bounded():
     a.ingest(Envelope("one",1,1,0,"trade"))
     a.ingest(Envelope("two",2,2,0,"trade"))
     assert len(a.seen)==1
+
+
+def test_audit_record_retention_is_bounded_but_total_count_tracks():
+    a=EventIntegrityAudit(capacity=2)
+    for i in range(3):
+        a.ingest(Envelope(f"s{i}",i+1,i+1,0,"trade"))
+    report=a.report()
+    assert report["events_seen"]==3
+    assert report["records_retained"]==2
+    assert [r["envelope"]["signature"] for r in report["records"]]==["s1","s2"]
