@@ -243,3 +243,21 @@ def test_range_reconciliation_failure_does_not_advance_watermark():
             assert False, "failure expected"
         assert c.watermark == 29
     asyncio.run(scenario())
+
+
+def test_dispatch_signature_ledger_persists_across_recovery_instances(tmp_path, monkeypatch):
+    monkeypatch.setattr(forward_recovery, "events_from_transaction", lambda tx: [("create", {"mint": "mint"})])
+    ledger = str(tmp_path / "recovery-ledger.json")
+    block = {"transactions": [_transaction("ledger-sig")]}
+    calls = []
+    async def scenario():
+        first = forward_recovery.ForwardSlotRecovery("key", lambda *a: calls.append(a), fetcher=lambda *a,**kw:block, recovery_state_path=ledger)
+        first.enqueue([], "ledger-sig", 50, 1.0)
+        worker=asyncio.create_task(first.run()); await asyncio.wait_for(first.queue.join(), timeout=2)
+        worker.cancel(); await asyncio.gather(worker, return_exceptions=True)
+        second = forward_recovery.ForwardSlotRecovery("key", lambda *a: calls.append(a), fetcher=lambda *a,**kw:block, recovery_state_path=ledger)
+        second.enqueue([], "ledger-sig", 50, 2.0)
+        worker=asyncio.create_task(second.run()); await asyncio.wait_for(second.queue.join(), timeout=2)
+        worker.cancel(); await asyncio.gather(worker, return_exceptions=True)
+    asyncio.run(scenario())
+    assert len(calls) == 1
