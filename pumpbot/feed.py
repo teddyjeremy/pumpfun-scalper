@@ -27,11 +27,7 @@ class Feed:
         self.msgs: dict[str, int] = {}
         self.connections: dict[str, int] = {}
         self.disconnects: dict[str, int] = {}
-        self.duplicates = 0
-        self.signatures = 0
-        self.decoded_events = 0
-        self.notification_count = 0
-        self._connected_at: dict[str, float] = {}
+        self.duplicates = self.signatures = self.decoded_events = self.notification_count = 0
         self._disconnected_at: dict[str, float] = {}
 
     def _telemetry(self, name, status, **fields):
@@ -65,8 +61,8 @@ class Feed:
                     now = time.time()
                     gap_seconds = (now - self._disconnected_at.pop(name)) if name in self._disconnected_at else None
                     self.connections[name] = self.connections.get(name, 0) + 1
-                    self._connected_at[name] = now
-                    self._telemetry(name, "connected", reconnect=gap_seconds is not None, gap_seconds=gap_seconds, connection_count=self.connections[name])
+                    self._telemetry(name, "connected", reconnect=gap_seconds is not None, gap_seconds=gap_seconds,
+                                    connection_count=self.connections[name])
                     self.log(f"feed connected: {name}")
                     backoff = 1
                     async for raw in ws:
@@ -91,17 +87,20 @@ class Feed:
                             continue
                         self.signatures += 1
                         evs = events_from_logs(v.get("logs") or [])
+                        slot = (res.get("context") or {}).get("slot")
                         if evs:
                             self.decoded_events += len(evs)
-                            self.on_events(evs, sig, (res.get("context") or {}).get("slot"), recv)
-                            self._telemetry(name, "decoded", signature=sig, slot=(res.get("context") or {}).get("slot"), event_count=len(evs))
+                            self.on_events(evs, sig, slot, recv)
+                            self._telemetry(name, "decoded", signature=sig, slot=slot, event_count=len(evs))
                         else:
                             self._telemetry(name, "signature_no_decoded_events", signature=sig)
-                    # A clean websocket close is still a feed interruption; retry and account for it.
+                    # Treat a normal close as a disconnect and back off before reconnecting.
                     self.disconnects[name] = self.disconnects.get(name, 0) + 1
                     self._disconnected_at[name] = time.time()
                     self._telemetry(name, "disconnected", error_type="WebSocketClosed", retry_seconds=backoff,
                                     disconnect_count=self.disconnects[name])
+                    await asyncio.sleep(backoff)
+                    backoff = min(backoff * 2, 30)
             except asyncio.CancelledError:
                 raise
             except Exception as e:
