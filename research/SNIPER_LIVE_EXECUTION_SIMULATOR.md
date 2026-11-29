@@ -132,3 +132,12 @@ This establishes a canonical, source-aware record for events actually delivered 
 - Source changes and targeted regression tests have been committed to the feature branch.
 - Full pytest and CI results must pass before merge.
 - After tests pass, inspect the generated `sniper_canonical_events`, `sniper_event_audit`, and `sniper_feed_telemetry` journals on a controlled fixture before treating this integration as validated.
+
+
+## Forward CPI recovery integration — in progress
+
+- Fixed the confirmed-block reconstruction decoder so transactions with absent or truncated `meta.logMessages` are still passed to the existing `events_from_transaction()` decoder. This preserves the existing CPI-first / log-fallback behavior from the merged CPI recovery work.
+- Added a regression test proving a CPI-only transaction is decoded by the confirmed-block row builder even when logs are absent.
+- This is the first integration fix only. The forward WebSocket callback still processes processed events immediately; confirmed-block recovery is not yet wired into the Sniper dispatcher.
+- Remaining: introduce a non-blocking slot confirmation/recovery coordinator that buffers processed notifications, fetches confirmed blocks, dispatches canonical transaction/event order once, preserves event source and observation timestamps, and quarantines unresolved slots/fetch failures. Do not feed the same signature to strategy lanes twice.
+- Acceptance requires tests for multi-transaction slot ordering, multiple events per transaction, exact duplicate suppression, conflicting payload quarantine, CPI-only and log-only recovery, failed/never-confirmed slots, and bounded buffer/shutdown behavior. Until those pass, forward recovery and one-hour paper observation remain NOT READY.
