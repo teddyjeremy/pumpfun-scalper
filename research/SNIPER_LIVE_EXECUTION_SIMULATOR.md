@@ -185,3 +185,12 @@ Therefore **confirmed-slot recovery is merged; one-hour four-lane paper observat
 ## Confirmed-slot range discovery groundwork — continuity work in progress
 
 Added `fetch_confirmed_slots(start_slot, end_slot, api_key)` to the existing `pumpbot/slot_order.py` module using Solana confirmed `getBlocks`. This enumerates produced slots within a bounded caller-specified range and excludes skipped slots; a focused mocked RPC test was added. This is groundwork only: it is not yet wired to ForwardSlotRecovery's watermark, gap detection, ordered backfill queue, or persistent recovery cursor. Coverage repair and one-hour observation remain NOT READY until that integration and failure handling are implemented and tested.
+
+
+## Watermark and range reconciliation increment — partial, validation not complete (2026-11-29)
+
+The continuity feature branch now contains an initial `ForwardSlotRecovery.reconcile_range(end_slot)` implementation using the confirmed produced-slot range helper and existing confirmed-block fetch retry path. It sequentially fetches and dispatches recovered produced slots, retains an explicit watermark, and can atomically persist the watermark to a configured JSON path. Tests were added for ordered range dispatch/watermark advancement and failure preserving the cursor.
+
+This is **not yet safe for deployment or merge**. The reconciliation method is not unified with the live notification queue worker: both paths can independently dispatch events. The range retry path does not yet implement durable transaction/event idempotency across partial dispatch, persisted quarantine of failed ranges, automatic overflow-triggered repair, or complete restart recovery. A watermark alone is insufficient to guarantee exactly-once processing. CI and test execution on the current feature head have not been verified.
+
+Next acceptance increment remains: unify notification handling and reconciliation behind one ordered coordinator; durably record unresolved/quarantined coverage; make transaction dispatch retry-safe; automatically repair overflow and missed ranges; add restart, ordering, duplicate and partial-dispatch regression tests; verify CI before merge. Do not start the one-hour observation until these gates and the separate four-lane execution/persistence gates above pass.
