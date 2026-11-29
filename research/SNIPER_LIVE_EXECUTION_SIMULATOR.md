@@ -51,3 +51,8 @@ Tests cover delay eligibility, mint matching, lifecycle, accounting output, fee 
 ## Event integrity audit (integrated into Sniper callback; coverage limitations remain)
 
 `pumpbot/sniper_event_audit.py` audits decoded event envelopes as `Sniper.on_events` receives them, before strategy logic consumes them. JSONL audit records retain signature, slot, receive timestamp, event index, event type and mint, with separate issue records for duplicates, missing metadata and slot/receive regressions. The audit does not reorder events. Both duplicate cache and in-memory retained records are bounded; the journal is the persistent record. This is downstream of websocket signature deduplication and decoded log events: it cannot detect transactions the provider never delivered, missed events suppressed by upstream dedupe, or websocket downtime completeness. It does not establish authoritative chain completeness.
+
+
+## Feed telemetry foundation (added; not yet observation-ready)
+
+`pumpbot/feed.py` now reports endpoint connect/disconnect, reconnect gaps, duplicate signatures, signatures without decoded events, notification counts, per-endpoint message counts, decoded event counts and last-message timestamps through a callback. Sniper journals these records. This is operational telemetry, not completeness verification: websocket `logsSubscribe` still lacks historical catch-up, provider completeness guarantees, transaction-level CPI recovery for this intake path, and slot continuity reconciliation. Processed-commitment logs and upstream signature deduplication can suppress/omit data. Four paper portfolios remain unwired; no observation session should be interpreted as started.
