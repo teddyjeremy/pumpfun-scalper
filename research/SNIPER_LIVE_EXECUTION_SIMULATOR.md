@@ -108,3 +108,27 @@ Before adding code, check the existing implementations and tests named in this d
 - Restart and graceful-shutdown tests preserve pending orders, open positions and final balances.
 - The final artifact contains a complete session summary and explicitly lists unresolved/incomplete records.
 - No private key, signer, transaction submission, or real-money execution is introduced.
+
+
+## Feed-to-canonical-event integration update — 2026-11-29
+
+Implementation is on branch `feature/sniper-canonical-feed-events`; it is not merged or observation-ready yet.
+
+- `Feed` now fingerprints each successful notification's log payload by SHA-256 while deduplicating signatures across configured endpoints.
+- Exact repeated signature/payload pairs are counted as duplicate notifications.
+- A repeated signature with a different log payload is counted separately as a conflicting duplicate and quarantined: the second payload is not forwarded to strategy callbacks.
+- Feed snapshots expose the conflicting-signature counter.
+- The Sniper feed opts into source metadata without changing the default four-argument callback used by the legacy observer. The Sniper callback receives the redacted endpoint label as an optional fifth argument.
+- Sniper journals a `sniper_canonical_events` JSONL stream. Each decoded event record contains signature, slot, per-transaction decoded-event index, event type, mint, receive timestamp, redacted source endpoint, SHA-256 payload digest, and decoded payload.
+- The existing event-integrity audit now stores payload digests and source endpoint, distinguishes conflicting duplicates from exact duplicates, and validates integer metadata without accepting booleans as integers. Event types are restricted to create/trade/complete.
+- Added focused tests for feed-level exact/conflicting signature payloads and event-level conflicting duplicate payloads/schema types.
+
+### Boundary that remains explicit
+
+This establishes a canonical, source-aware record for events actually delivered by `logsSubscribe`; it does not establish complete chain coverage. It does not add reconnect catch-up, confirmed-block reconciliation, or live CPI recovery. The feed still uses provider log notifications as its intake source, and the existing archive CPI recovery path is not automatically invoked here. Event index is the decoded order within the received transaction log payload, not Solana's canonical transaction index within a slot. The event stream preserves callback arrival order and flags regressions; it does not reorder events.
+
+### Verification status
+
+- Source changes and targeted regression tests have been committed to the feature branch.
+- Full pytest and CI results must pass before merge.
+- After tests pass, inspect the generated `sniper_canonical_events`, `sniper_event_audit`, and `sniper_feed_telemetry` journals on a controlled fixture before treating this integration as validated.
