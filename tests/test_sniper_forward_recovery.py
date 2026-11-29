@@ -312,3 +312,57 @@ def test_quarantined_slot_clears_quarantine_after_repair(monkeypatch):
         assert 70 not in c.unresolved_slots
         assert c.completed_slots == {70}
     asyncio.run(scenario())
+
+
+def test_completed_slots_restored_from_ledger_and_worker_skips_replay(tmp_path, monkeypatch):
+    monkeypatch.setattr(forward_recovery, "events_from_transaction", lambda tx: [("create", {"mint": "mint"})])
+    ledger = str(tmp_path / "ledger.json")
+    block = {"transactions": [_transaction("persisted-sig")]}
+    calls = []
+    async def scenario():
+        first = forward_recovery.ForwardSlotRecovery("key", lambda *a: calls.append(a), fetcher=lambda *a, **kw: block, recovery_state_path=ledger)
+        first.enqueue([], "persisted-sig", 81, 1.0)
+        worker = asyncio.create_task(first.run())
+        await asyncio.wait_for(first.queue.join(), timeout=2)
+        worker.cancel(); await asyncio.gather(worker, return_exceptions=True)
+        second = forward_recovery.ForwardSlotRecovery("key", lambda *a: calls.append(a), fetcher=lambda *a, **kw: block, recovery_state_path=ledger)
+        assert 81 in second.completed_slots
+        assert second.processed_slots[81] is True
+        second.enqueue([], "persisted-sig", 81, 2.0)
+        assert second.queue.empty()
+        assert len(calls) == 1
+    asyncio.run(scenario())
+
+
+def test_range_reconciliation_uses_persisted_completed_slot_without_replay(tmp_path, monkeypatch):
+    monkeypatch.setattr(forward_recovery, "events_from_transaction", lambda tx: [("create", {"mint": "mint"})])
+    ledger = str(tmp_path / "ledger.json")
+    continuity = str(tmp_path / "continuity.json")
+    calls=[]
+    async def scenario():
+        first=forward_recovery.ForwardSlotRecovery("key", lambda *a: calls.append(a), fetcher=lambda *a,**kw:{"transactions": [_transaction("done-sig")]}, recovery_state_path=ledger, continuity_state_path=continuity, initial_watermark=9)
+        first.completed_slots.add(10); first.dispatched_signatures.add("done-sig"); first._save_recovery_ledger()
+        second=forward_recovery.ForwardSlotRecovery("key", lambda *a: calls.append(a), fetcher=lambda *a,**kw:{"transactions": [_transaction("done-sig")]}, slot_range_fetcher=lambda *a:[10], recovery_state_path=ledger, continuity_state_path=continuity, initial_watermark=9)
+        result=await second.reconcile_range(10)
+        assert result["watermark"] == 10
+        assert result["recovered"] == []
+        assert second.coverage_ranges[-1]["completed_slots"] == [10]
+        assert calls == []
+    asyncio.run(scenario())
+
+
+def test_worker_and_range_share_authoritative_completion_set(monkeypatch):
+    monkeypatch.setattr(forward_recovery, "events_from_transaction", lambda tx: [("create", {"mint": "mint"})])
+    calls=[]
+    async def scenario():
+        block={"transactions": [_transaction("same-sig")]}
+        c=forward_recovery.ForwardSlotRecovery("key", lambda *a: calls.append(a), fetcher=lambda *a,**kw:block, slot_range_fetcher=lambda *a:[12], initial_watermark=11)
+        c.enqueue([], "same-sig", 12, 1.0)
+        worker=asyncio.create_task(c.run())
+        await asyncio.wait_for(c.queue.join(),timeout=2)
+        result=await c.reconcile_range(12)
+        worker.cancel(); await asyncio.gather(worker,return_exceptions=True)
+        assert len(calls)==1
+        assert result["watermark"]==12
+        assert result["recovered"]==[]
+    asyncio.run(scenario())
