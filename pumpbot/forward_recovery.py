@@ -27,9 +27,12 @@ class ForwardSlotRecovery:
         max_pending_slots: int = 256,
         retained_signatures: int = 50_000,
         retained_slots: int = 10_000,
+        max_fetch_attempts: int = 3,
+        retry_base_seconds: float = 0.25,
     ):
-        if max_pending_slots < 1 or retained_signatures < 1 or retained_slots < 1:
-            raise ValueError("recovery bounds must be positive")
+        if (max_pending_slots < 1 or retained_signatures < 1 or retained_slots < 1
+                or max_fetch_attempts < 1 or retry_base_seconds < 0):
+            raise ValueError("recovery bounds and retry settings must be valid")
         if fetcher is None:
             from .slot_order import fetch_confirmed_block
             fetcher = fetch_confirmed_block
@@ -45,10 +48,13 @@ class ForwardSlotRecovery:
         self.processed_slots: OrderedDict[int, bool] = OrderedDict()
         self.retained_signatures = retained_signatures
         self.retained_slots = retained_slots
+        self.max_fetch_attempts = max_fetch_attempts
+        self.retry_base_seconds = retry_base_seconds
         self.stats = {
             "notifications": 0, "slots_queued": 0, "slots_recovered": 0,
             "transactions_dispatched": 0, "events_dispatched": 0,
-            "fetch_failures": 0, "dispatch_failures": 0, "missing_slot": 0,
+            "fetch_failures": 0, "fetch_retry_attempts": 0,
+            "terminal_fetch_failures": 0, "dispatch_failures": 0, "missing_slot": 0,
             "queue_overflow": 0, "late_notifications": 0,
         }
         self.stopping = False
@@ -97,9 +103,25 @@ class ForwardSlotRecovery:
         self._emit("slot_queued", slot=slot)
 
     async def _fetch(self, slot: int) -> dict:
-        return await asyncio.to_thread(
-            self.fetcher, slot, self.api_key, delay_seconds=0
-        )
+        """Retry transient block-fetch errors with a bounded exponential delay."""
+        last_error = None
+        for attempt in range(1, self.max_fetch_attempts + 1):
+            try:
+                return await asyncio.to_thread(
+                    self.fetcher, slot, self.api_key, delay_seconds=0
+                )
+            except Exception as exc:
+                last_error = exc
+                if attempt >= self.max_fetch_attempts:
+                    break
+                self.stats["fetch_retry_attempts"] += 1
+                delay = self.retry_base_seconds * (2 ** (attempt - 1))
+                self._emit("confirmed_block_fetch_retry", slot=slot,
+                           attempt=attempt, next_delay_seconds=delay,
+                           error_type=type(exc).__name__, error=str(exc))
+                if delay:
+                    await asyncio.sleep(delay)
+        raise last_error
 
     async def run(self):
         """Drain queued slots until cancelled; RPC work never blocks feed intake."""
@@ -111,9 +133,12 @@ class ForwardSlotRecovery:
                     block = await self._fetch(slot)
                 except Exception as exc:
                     self.stats["fetch_failures"] += 1
+                    self.stats["terminal_fetch_failures"] += 1
+                    self.unresolved_slots.add(slot)
                     self._emit("confirmed_block_fetch_failed", slot=slot,
+                               attempts=self.max_fetch_attempts,
                                error_type=type(exc).__name__, error=str(exc),
-                               action="slot_quarantined_no_strategy_dispatch")
+                               action="slot_terminally_unresolved_no_strategy_dispatch")
                     continue
 
                 transactions = block.get("transactions") or []
