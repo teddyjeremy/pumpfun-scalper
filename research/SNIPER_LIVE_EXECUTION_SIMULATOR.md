@@ -222,3 +222,10 @@ On PR #87 head `ad825fc9bffc1d4bbd73f39b930c16c7f107e522`, range reconciliation 
 The three workflows on the prior head `9172fc2ae7fef69c911e5707512fe024f0930c80` passed (Python tests, replay tests, and event-driven executable simulation). These results do **not** validate the new follow-up commit `ad825fc9bffc1d4bbd73f39b930c16c7f107e522`; new CI is pending/unavailable at this update.
 
 Remaining blockers: queue worker and range reconciliation still are not one serialized processor; range reconciliation does not yet persist/verify per-slot coverage before advancing the watermark; dispatch callback side effects can still occur before ledger persistence; unresolved slots/overflow are not automatically repaired; restart, partial-dispatch, concurrency and watermark integrity acceptance remain incomplete. **NOT READY**.
+
+
+### Shared slot-processing serialization increment — 2026-11-29 (CI pending)
+
+The PR #87 notification worker and watermark range reconciler now use the coordinator's shared asyncio reconciliation lock, preventing their normal processing paths from concurrently dispatching slot transactions. Worker slot processing was refactored into a helper under the lock; range fetch failures now persist the slot as unresolved before propagating failure.
+
+Head commits: `f23eeac08ac420f50c4dc52a9c089775ced24c55` (serialized worker) and `fe9475d0f9ac9f94500b745c736ac0ebf723e386` (persist range fetch failures). This source increment is not yet CI-verified. Review/test concerns remain, including automatic repair of unresolved/overflow slots, per-slot coverage completeness before watermark advancement, and crash atomicity around downstream dispatch versus ledger persistence. **NOT READY**.
