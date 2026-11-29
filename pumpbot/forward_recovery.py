@@ -188,11 +188,13 @@ class ForwardSlotRecovery:
                         claim = self.dispatch_ledger.claim(signature, ledger_payload)
                         if claim != "claimed":
                             self.stats["ledger_duplicates"] += 1
-                            if claim in ("quarantined", "conflict", "capacity_exhausted"):
-                                self.stats["ledger_quarantines"] += 1
-                                if claim == "conflict": self.stats["ledger_conflicts"] += 1
                             self._emit("dispatch_ledger_blocked", slot=slot, signature=signature, state=claim, action="not_dispatched")
-                            continue
+                            if claim == "completed":
+                                continue
+                            self.stats["ledger_quarantines"] += 1
+                            if claim == "conflict": self.stats["ledger_conflicts"] += 1
+                            dispatched = -1
+                            break
                         self.session_claimed_signatures.add(signature)
                     try:
                         self.dispatch(decoded, signature, slot, received_at, source, recovery)
