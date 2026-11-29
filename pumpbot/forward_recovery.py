@@ -160,6 +160,10 @@ class ForwardSlotRecovery:
                     dispatched += 1
 
                 if dispatched < 0:
+                    self.processed_slots[slot] = False  # terminally quarantined; never replay a partial slot
+                    self.processed_slots.move_to_end(slot)
+                    while len(self.processed_slots) > self.retained_slots:
+                        self.processed_slots.popitem(last=False)
                     continue
                 self.stats["slots_recovered"] += 1
                 self._emit("confirmed_slot_dispatched", slot=slot,
