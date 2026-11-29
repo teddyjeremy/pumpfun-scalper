@@ -191,6 +191,16 @@ class ForwardSlotRecovery:
                 return {"from_slot": self.watermark, "to_slot": end_slot, "recovered": [], "watermark": self.watermark}
             start = self.watermark + 1
             produced = await asyncio.to_thread(self.slot_range_fetcher, start, end_slot, self.api_key)
+            if not isinstance(produced, (list, tuple)):
+                raise RuntimeError("slot range fetcher returned a non-list result")
+            validated = []
+            for candidate in produced:
+                if isinstance(candidate, bool) or not isinstance(candidate, int) or candidate < start or candidate > end_slot:
+                    raise RuntimeError("slot range fetcher returned out-of-range or invalid slot")
+                validated.append(candidate)
+            if len(validated) != len(set(validated)):
+                raise RuntimeError("slot range fetcher returned duplicate slots")
+            produced = sorted(validated)
             recovered = []
             for slot in produced:
                 if self.processed_slots.get(slot) is True:
@@ -321,6 +331,27 @@ class ForwardSlotRecovery:
             finally:
                 self.pending_slots.discard(slot)
                 self.queue.task_done()
+
+    def retry_unresolved(self, limit: int | None = None) -> list[int]:
+        """Requeue persisted unresolved slots for bounded repair; caller runs worker."""
+        slots = sorted(self.unresolved_slots)
+        if limit is not None:
+            if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+                raise ValueError("limit must be a positive integer")
+            slots = slots[:limit]
+        queued = []
+        for slot in slots:
+            if slot in self.pending_slots:
+                continue
+            try:
+                self.queue.put_nowait(slot)
+            except asyncio.QueueFull:
+                self._emit("repair_queue_full", slot=slot, action="left_unresolved")
+                break
+            self.pending_slots.add(slot)
+            queued.append(slot)
+            self._emit("unresolved_slot_requeued", slot=slot)
+        return queued
 
     async def stop(self):
         """Report queued slots; do not silently claim they were recovered."""
