@@ -244,3 +244,18 @@ Successful worker recovery now clears the slot's quarantine marker as well as un
 ### Persisted range coverage record — CI pending (2026-11-29)
 
 Range reconciliation now records the inclusive interval, produced slots, slots absent from the produced-slot response, completed produced slots, and a certification timestamp in the persistent recovery ledger before advancing the watermark. It blocks advancement if any produced slot is not recorded complete. A regression test checks an example range with a skipped slot and verifies the coverage record. This record describes the RPC range result; it is not an independent cryptographic proof of RPC completeness or transactional exactly-once delivery. **NOT READY** pending latest CI and broader recovery acceptance.
+
+
+### Current continuity head CI and source review — 2026-11-29
+
+At PR #87 head `b7f40c0410488e9c1689bb088ee13c901b3cf0d2`, Python tests (workflow run `46268340977`) and research replay tests (`46268340971`) have completed successfully. The event-driven executable simulation (`46268340965`) is still running; its final conclusion is not yet verified. These passing tests do not establish readiness.
+
+Additional source review of this head found continuity-state coupling defects/risks requiring acceptance tests and implementation correction:
+
+- The live worker marks slots completed in the recovery ledger, but its successful completion does not advance the durable watermark or create range coverage. The range reconciler remains a distinct path and can be invoked without accounting for queued notification slots, despite the shared processing lock.
+- `reconcile_range()` can skip a produced slot when `processed_slots` contains true in memory, but that in-memory completion map is not restored from the persistent completed-slot ledger on startup. The persisted completed set is not consistently used as authoritative slot completion.
+- A slot's completion record is written after dispatch callback side effects. If a callback partially applies multiple events and then raises, successful transaction signatures/side effects may be partial and the slot is marked unresolved; replaying the remaining block does not provide transactional rollback or a proven downstream event-level idempotency contract.
+- `retry_unresolved()` is bounded per call but is manual. No restart-safe automatic repair scheduler or retry-attempt/backoff state is yet integrated with feed intake and range reconciliation.
+- A range coverage record certifies only the RPC `getBlocks` response as received and processed, not independent provider completeness; persisted coverage and watermark writes are separate files/operations and are not demonstrated atomic across crash boundaries.
+
+These findings expand acceptance requirements: reconcile live slot completions against the authoritative durable cursor; restore completed/unresolved/quarantined slot state into the processing decision path; establish event-level downstream idempotency or an atomic downstream commit protocol; and test restart/crash at each persistence boundary, queued slots spanning range calls, late/out-of-order feed slots, and automatic repair. Status remains **NOT READY**; no paper observation is started.
