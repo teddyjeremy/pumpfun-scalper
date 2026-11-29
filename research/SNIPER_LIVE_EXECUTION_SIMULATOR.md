@@ -1,5 +1,5 @@
 
 
-## Canonical event schema
+## Canonical dataset integrity audit
 
-`pumpbot/sniper_canonical.py` normalizes event envelopes, validates metadata, labels provenance, and exposes a deterministic partial ordering key. Forward observations require receive/observation time; delayed recovery and offline imports are non-causal regardless of supplied flags. Unknown transaction indices sort after known indices within a slot but the key is not proof of chain ordering or completeness. Data contract only; it does not replace transaction decoding, provider reconciliation, or strategy processing.
+`pumpbot/sniper_dataset_audit.py` provides an integrity-only summary of canonical event record lists: duplicate identities, provenance labels, timestamp metadata, provider coverage counts, missing transaction indices, and slot ranges. It does not infer missing events, repair records, establish provider completeness, reorder events, evaluate strategies, or produce trading recommendations. Flags are counts, not a quality score. See `tests/test_sniper_dataset_audit.py`.
