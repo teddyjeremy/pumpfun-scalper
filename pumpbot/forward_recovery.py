@@ -39,6 +39,8 @@ class ForwardSlotRecovery:
         self.fetcher = fetcher
         self.queue: asyncio.Queue[int] = asyncio.Queue(maxsize=max_pending_slots)
         self.pending_slots: set[int] = set()
+        self.unresolved_slots: set[int] = set()
+        self.in_flight_slot: int | None = None
         self.observations: OrderedDict[str, dict] = OrderedDict()
         self.processed_slots: OrderedDict[int, bool] = OrderedDict()
         self.retained_signatures = retained_signatures
@@ -103,6 +105,7 @@ class ForwardSlotRecovery:
         """Drain queued slots until cancelled; RPC work never blocks feed intake."""
         while True:
             slot = await self.queue.get()
+            self.in_flight_slot = slot
             try:
                 try:
                     block = await self._fetch(slot)
@@ -173,20 +176,26 @@ class ForwardSlotRecovery:
                 self.processed_slots.move_to_end(slot)
                 while len(self.processed_slots) > self.retained_slots:
                     self.processed_slots.popitem(last=False)
+            except asyncio.CancelledError:
+                self.unresolved_slots.add(slot)
+                raise
             finally:
                 self.pending_slots.discard(slot)
+                self.in_flight_slot = None
                 self.queue.task_done()
 
     async def stop(self):
         """Report queued slots; do not silently claim they were recovered."""
         self.stopping = True
         queued = list(self.queue._queue)
-        if queued:
-            self._emit("shutdown_with_unresolved_slots", slots=queued,
-                       unresolved_count=len(queued))
+        unresolved = sorted(set(queued) | self.pending_slots | self.unresolved_slots)
+        if unresolved:
+            self._emit("shutdown_with_unresolved_slots", slots=unresolved,
+                       unresolved_count=len(unresolved))
         return {
             **self.stats,
             "pending_slots": sorted(self.pending_slots),
             "queued_slots_at_shutdown": queued,
+            "unresolved_slots_at_shutdown": unresolved,
             "queue_capacity": self.queue.maxsize,
         }
