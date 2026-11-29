@@ -183,8 +183,11 @@ class ForwardSlotRecovery:
                     if self.dispatch_ledger is not None:
                         if signature in self.session_claimed_signatures:
                             self.stats["ledger_duplicates"] += 1
-                            self._emit("dispatch_ledger_duplicate_in_session", slot=slot, signature=signature)
-                            continue
+                            self._emit("dispatch_ledger_duplicate_in_session", slot=slot, signature=signature,
+                                       action="slot_quarantined")
+                            self.stats["ledger_quarantines"] += 1
+                            dispatched = -1
+                            break
                         claim = self.dispatch_ledger.claim(signature, ledger_payload)
                         if claim != "claimed":
                             self.stats["ledger_duplicates"] += 1
