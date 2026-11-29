@@ -700,7 +700,11 @@ class Sniper:
     async def run(self):
         self.j.log("SNIPER PAPER ONLY: baseline and isolated research lanes; wallet-loss guard is a separate multi-buyer shadow candidate; no signed or live transactions.")
         self.j.log(f"config discovery={DISCOVERY_SECONDS}s tail={TAIL_SECONDS}s fixed_paper_stake={STAKE_USD:.2f} TP={TAKE_PROFIT:.1%} SL={STOP_LOSS:.1%} max_hold={MAX_HOLD_SECONDS}s; v3 shadow TP={V3_TAKE_PROFIT:.1%} max_entry_age={V3_MAX_ENTRY_AGE_SECONDS}s one_entry_per_mint; no loss-based shutdown")
-        feed = Feed(self.cfg.feed_ws_urls, self.on_events, self.j.log)
+        def feed_telemetry(record):
+            self.j.write("sniper_feed_telemetry", record)
+            if record.get("status") in ("disconnected", "connected", "duplicate_signature", "notification_without_signature"):
+                self.j.log(f"sniper feed telemetry: {record}")
+        feed = Feed(self.cfg.feed_ws_urls, self.on_events, self.j.log, on_telemetry=feed_telemetry)
         feed_task = asyncio.create_task(feed.run())
         deadline = self.started + DISCOVERY_SECONDS + TAIL_SECONDS
         try:
