@@ -176,6 +176,15 @@ class Sniper:
                     "signature": signature, "slot": slot, "event_index": event_index,
                     "issues": audit_record["issues"], "mint": ev.get("mint"),
                 })
+            # Reject repeated signature/index envelopes before strategy mutation.
+            # Ordering warnings alone do not suppress events.
+            if "duplicate_event" in audit_record["issues"] or "conflicting_duplicate_event" in audit_record["issues"]:
+                self._skip("duplicate_canonical_event")
+                self.j.write("sniper_event_duplicate_rejected", {
+                    "signature": signature, "slot": slot, "event_index": event_index,
+                    "issues": audit_record["issues"], "payload_digest": payload_digest,
+                })
+                continue
             if kind == "create":
                 mint = ev["mint"]
                 if mint in self.launches or received_at > self.started + DISCOVERY_SECONDS:
