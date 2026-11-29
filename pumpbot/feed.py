@@ -97,6 +97,11 @@ class Feed:
                             self._telemetry(name, "decoded", signature=sig, slot=(res.get("context") or {}).get("slot"), event_count=len(evs))
                         else:
                             self._telemetry(name, "signature_no_decoded_events", signature=sig)
+                    # A clean websocket close is still a feed interruption; retry and account for it.
+                    self.disconnects[name] = self.disconnects.get(name, 0) + 1
+                    self._disconnected_at[name] = time.time()
+                    self._telemetry(name, "disconnected", error_type="WebSocketClosed", retry_seconds=backoff,
+                                    disconnect_count=self.disconnects[name])
             except asyncio.CancelledError:
                 raise
             except Exception as e:
