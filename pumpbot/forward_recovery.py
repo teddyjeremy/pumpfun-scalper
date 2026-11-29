@@ -12,6 +12,7 @@ from collections import OrderedDict
 from typing import Callable
 
 from .events import events_from_transaction
+from .transaction_dispatch_ledger import TransactionDispatchLedger
 
 
 class ForwardSlotRecovery:
@@ -29,6 +30,7 @@ class ForwardSlotRecovery:
         retained_slots: int = 10_000,
         max_fetch_attempts: int = 3,
         retry_base_seconds: float = 0.25,
+        ledger_path: str | None = None,
     ):
         if (max_pending_slots < 1 or retained_signatures < 1 or retained_slots < 1
                 or max_fetch_attempts < 1 or retry_base_seconds < 0):
@@ -50,12 +52,15 @@ class ForwardSlotRecovery:
         self.retained_slots = retained_slots
         self.max_fetch_attempts = max_fetch_attempts
         self.retry_base_seconds = retry_base_seconds
+        self.dispatch_ledger = TransactionDispatchLedger(ledger_path) if ledger_path else None
+        self.session_claimed_signatures: set[str] = set()
         self.stats = {
             "notifications": 0, "slots_queued": 0, "slots_recovered": 0,
             "transactions_dispatched": 0, "events_dispatched": 0,
             "fetch_failures": 0, "fetch_retry_attempts": 0,
             "terminal_fetch_failures": 0, "dispatch_failures": 0, "missing_slot": 0,
             "queue_overflow": 0, "late_notifications": 0,
+            "ledger_duplicates": 0, "ledger_quarantines": 0, "ledger_conflicts": 0,
         }
         self.stopping = False
 
@@ -174,18 +179,31 @@ class ForwardSlotRecovery:
                         "confirmed_at_ms": int(time.time() * 1000),
                         "was_observed_processed": observation is not None,
                     }
+                    ledger_payload = [{"kind": kind, "event": event} for kind, event in decoded]
+                    if self.dispatch_ledger is not None:
+                        if signature in self.session_claimed_signatures:
+                            self.stats["ledger_duplicates"] += 1
+                            self._emit("dispatch_ledger_duplicate_in_session", slot=slot, signature=signature)
+                            continue
+                        claim = self.dispatch_ledger.claim(signature, ledger_payload)
+                        if claim != "claimed":
+                            self.stats["ledger_duplicates"] += 1
+                            if claim in ("quarantined", "conflict", "capacity_exhausted"):
+                                self.stats["ledger_quarantines"] += 1
+                                if claim == "conflict": self.stats["ledger_conflicts"] += 1
+                            self._emit("dispatch_ledger_blocked", slot=slot, signature=signature, state=claim, action="not_dispatched")
+                            continue
+                        self.session_claimed_signatures.add(signature)
                     try:
-                        self.dispatch(
-                            decoded, signature, slot, received_at, source, recovery
-                        )
+                        self.dispatch(decoded, signature, slot, received_at, source, recovery)
+                        if self.dispatch_ledger is not None:
+                            self.dispatch_ledger.complete(signature, ledger_payload)
                     except Exception as exc:
                         self.stats["dispatch_failures"] += 1
-                        self._emit(
-                            "canonical_event_dispatch_failed", slot=slot,
-                            signature=signature, transaction_index=transaction_index,
-                            error_type=type(exc).__name__, error=str(exc),
-                            action="slot_quarantined_no_retry_to_avoid_partial_replay",
-                        )
+                        self._emit("canonical_event_dispatch_failed", slot=slot,
+                                   signature=signature, transaction_index=transaction_index,
+                                   error_type=type(exc).__name__, error=str(exc),
+                                   action="slot_quarantined_no_retry_to_avoid_partial_replay")
                         dispatched = -1
                         break
                     self.stats["transactions_dispatched"] += 1
