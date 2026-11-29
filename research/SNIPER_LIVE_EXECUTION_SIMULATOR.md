@@ -328,3 +328,8 @@ Next: integrate persistence with the existing paper-only lanes using stable even
 ### Transaction ledger restart-quarantine correction — 2026-11-29
 
 PR #92 adds the standalone durable transaction dispatch ledger. The restart-quarantine modification introduced a syntax/logic regression because newline escapes were written literally in a source comment, resulting in CI failures (3 failed, 193 passed, 2 skipped). The source was corrected on the PR branch in commit `ac7a29ef1a5f9c58749e9e2729672e7b01627a41`; fresh CI is pending. This primitive remains unintegrated with forward recovery and lane state, and must not be considered acceptance-ready.
+
+
+### Dispatch ledger CI expectation correction — 2026-11-29
+
+CI on PR #92 commit `5d80f8c2a0203fb78016a2a503ba0f1e107674e1` failed one focused test in each workflow: restart correctly returned `quarantined`, but the test still asserted `claimed` (195 passed, 2 skipped). The assertion was corrected in commit `f2db99c76e913158ffb664436961527d85ddccac` to expect and verify persisted quarantine on a second restart. CI for this corrected commit has not yet been verified. PR #92 remains unmerged and is a standalone primitive only.
