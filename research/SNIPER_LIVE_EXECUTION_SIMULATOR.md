@@ -310,3 +310,7 @@ PR #87's CI on corrected commit `6ddc62baea6d633f7bf408968088486ba10f4a4f` is ve
 PR #89 duplicate-suppression attempt was closed unmerged. The correction commit's Python tests passed, but no valid event-level suppression mechanism has been accepted. Event index identity needs to be stable across callback boundaries before it can serve as an idempotency key.
 
 **Current status: NOT READY for one-hour paper observation.**
+
+### Virtual wallet restart persistence increment — 2026-11-29
+
+Draft PR #90 (`feat/virtual-wallet-state-persistence`) adds schema-versioned VirtualWallet snapshot/restore and atomic local JSON replacement, with tests for restoring a pending sell/open position and completed trade accounting. This is a reusable primitive, not connected to Sniper lanes yet. CI status pending. Observation remains NOT READY; integration, multi-lane state management, event idempotency and crash-consistent event-to-wallet processing remain unverified.
