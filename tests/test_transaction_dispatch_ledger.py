@@ -21,8 +21,10 @@ def test_uncertain_claim_after_restart_is_fail_closed(tmp_path):
     ledger = TransactionDispatchLedger(path)
     assert ledger.claim("sig", payload) == "claimed"
     restored = TransactionDispatchLedger(path)
-    # Caller must quarantine this ambiguous state; never claim it as fresh.
-    assert restored.claim("sig", payload) == "claimed"
+    # Restart converts the ambiguous claim into persisted quarantine.
+    assert restored.claim("sig", payload) == "quarantined"
+    again = TransactionDispatchLedger(path)
+    assert again.claim("sig", payload) == "quarantined"
 
 
 def test_payload_conflict_is_persisted(tmp_path):
