@@ -38,12 +38,14 @@ class _FakeContext:
 
 def test_feed_wakes_confirmed_recovery_for_undecodable_processed_notification(monkeypatch):
     raw = json.dumps({
-        "params": {"result": {"value": {
-            "signature": "cpi-only-signature",
-            "err": None,
-            "logs": ["Program log: truncated before event"],
+        "params": {"result": {
             "context": {"slot": 321},
-        }}}
+            "value": {
+                "signature": "cpi-only-signature",
+                "err": None,
+                "logs": ["Program log: truncated before event"],
+            },
+        }}
     })
     ws = _FakeWebSocket(raw)
     monkeypatch.setattr("pumpbot.feed.websockets.connect", lambda *args, **kwargs: _FakeContext(ws))
