@@ -299,3 +299,14 @@ Draft PR #89 (`feat/sniper-event-idempotency-enforcement`, commit `3cb4d359ffec1
 ### Duplicate-event rejection patch regression — 2026-11-29
 
 CI for PR #89 commit `3cb4d359ffec1afbfafdf01988e85783866cab75` failed 3 existing strategy tests (181 passed, 2 skipped). Review of failures shows the proposed suppression used the event-integrity audit's `(signature,event_index)` duplicate classification, but event index is assigned per callback and resets between callbacks. Legitimate decoded events of one transaction signature delivered separately can therefore be falsely suppressed. The suppression branch was removed in commit `061a0693375a35b854036bae6fd8c8d38000c041`. This PR no longer claims runtime duplicate rejection; fresh CI is pending. The audit must not be used as a dispatch suppression key until a stable transaction event identity/index across callback boundaries is established. **NOT READY**.
+
+
+### Main-branch recheck — 2026-11-29 (post-PR #89 correction)
+
+A fresh inspection of `main` confirms `pumpbot/forward_recovery.py` is still the earlier worker implementation; the durable confirmed-slot continuity work in PR #87 is not merged. Do not assume that branch's persistence, serialization, or range reconciliation is active in main. On the main implementation, failed dispatch sets `processed_slots[slot] = False` and prevents immediate reprocessing via its in-memory slot cache, but this is not restart durability or atomic event application. The coordinator has no durable event ledger, watermark, coverage ledger, or automatic gap-repair loop. A queue overflow only emits telemetry and does not persist a repair task. This means source delivery gaps remain possible.
+
+PR #87's CI on corrected commit `6ddc62baea6d633f7bf408968088486ba10f4a4f` is verified green (Python tests, research replay, Sniper event simulation), but it remains unmerged. Its implementation also remains insufficient for acceptance: per-signature state is not atomic with downstream callback application, partial dispatch can be replayed/duplicated or leave a slot permanently quarantined, retry scheduling is manual, and watermark/coverage writes are separate files. Keep PR #87 open for review and targeted fixes; do not merge as-is.
+
+PR #89 duplicate-suppression attempt was closed unmerged. The correction commit's Python tests passed, but no valid event-level suppression mechanism has been accepted. Event index identity needs to be stable across callback boundaries before it can serve as an idempotency key.
+
+**Current status: NOT READY for one-hour paper observation.**
