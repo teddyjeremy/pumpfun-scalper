@@ -7,6 +7,8 @@ This module is paper/research infrastructure and never submits transactions.
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import time
 from collections import OrderedDict
 from typing import Callable
@@ -29,6 +31,9 @@ class ForwardSlotRecovery:
         retained_slots: int = 10_000,
         max_fetch_attempts: int = 3,
         retry_base_seconds: float = 0.25,
+        slot_range_fetcher: Callable | None = None,
+        continuity_state_path: str | None = None,
+        initial_watermark: int | None = None,
     ):
         if (max_pending_slots < 1 or retained_signatures < 1 or retained_slots < 1
                 or max_fetch_attempts < 1 or retry_base_seconds < 0):
@@ -36,6 +41,22 @@ class ForwardSlotRecovery:
         if fetcher is None:
             from .slot_order import fetch_confirmed_block
             fetcher = fetch_confirmed_block
+        if initial_watermark is not None and (isinstance(initial_watermark, bool) or not isinstance(initial_watermark, int) or initial_watermark < 0):
+            raise ValueError("initial watermark must be a non-negative integer")
+        if slot_range_fetcher is None:
+            from .slot_order import fetch_confirmed_slots
+            slot_range_fetcher = fetch_confirmed_slots
+        self.slot_range_fetcher = slot_range_fetcher
+        self.continuity_state_path = continuity_state_path
+        self.watermark = initial_watermark
+        self.reconciliation_lock = asyncio.Lock()
+        if continuity_state_path and os.path.exists(continuity_state_path):
+            with open(continuity_state_path, "r", encoding="utf-8") as state_file:
+                saved = json.load(state_file)
+            saved_wm = saved.get("watermark")
+            if isinstance(saved_wm, int) and not isinstance(saved_wm, bool) and saved_wm >= 0:
+                if self.watermark is None or saved_wm > self.watermark:
+                    self.watermark = saved_wm
         self.api_key = api_key
         self.dispatch = dispatch
         self.telemetry = telemetry
@@ -122,6 +143,57 @@ class ForwardSlotRecovery:
                 if delay:
                     await asyncio.sleep(delay)
         raise last_error
+
+    def _save_watermark(self):
+        if not self.continuity_state_path or self.watermark is None:
+            return
+        os.makedirs(os.path.dirname(os.path.abspath(self.continuity_state_path)), exist_ok=True)
+        tmp = self.continuity_state_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump({"watermark": self.watermark, "updated_ms": int(time.time()*1000)}, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, self.continuity_state_path)
+
+    async def reconcile_range(self, end_slot: int):
+        """Sequentially reconcile produced slots from the watermark through end_slot."""
+        async with self.reconciliation_lock:
+            if self.watermark is None:
+                raise RuntimeError("continuity watermark must be explicitly initialized")
+            if isinstance(end_slot, bool) or not isinstance(end_slot, int) or end_slot < self.watermark:
+                raise ValueError("end slot must be >= watermark")
+            if end_slot == self.watermark:
+                return {"from_slot": self.watermark, "to_slot": end_slot, "recovered": [], "watermark": self.watermark}
+            start = self.watermark + 1
+            produced = await asyncio.to_thread(self.slot_range_fetcher, start, end_slot, self.api_key)
+            recovered = []
+            for slot in produced:
+                if self.processed_slots.get(slot) is True:
+                    continue
+                block = await self._fetch(slot)
+                for index, transaction in enumerate(block.get("transactions") or []):
+                    meta = transaction.get("meta") or {}
+                    if meta.get("err") is not None:
+                        continue
+                    signatures = ((transaction.get("transaction") or {}).get("signatures") or [])
+                    if not signatures:
+                        continue
+                    signature = str(signatures[0])
+                    events = events_from_transaction(transaction)
+                    if not events:
+                        continue
+                    obs = self.observations.get(signature)
+                    self.dispatch(events, signature, slot, obs["received_at"] if obs else time.time(),
+                        obs["source_endpoint"] if obs else "confirmed_block_recovery",
+                        {"order_source": "helius_getBlock_confirmed_backfill", "transaction_index": index,
+                         "confirmed_at_ms": int(time.time()*1000), "was_observed_processed": obs is not None})
+                self.processed_slots[slot] = True
+                recovered.append(slot)
+                self._emit("continuity_slot_reconciled", slot=slot)
+            self.watermark = end_slot
+            self._save_watermark()
+            self._emit("continuity_watermark_advanced", watermark=self.watermark, produced_slots=len(recovered))
+            return {"from_slot": start, "to_slot": end_slot, "recovered": recovered, "watermark": self.watermark}
 
     async def run(self):
         """Drain queued slots until cancelled; RPC work never blocks feed intake."""
