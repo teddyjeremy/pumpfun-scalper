@@ -723,6 +723,7 @@ class Sniper:
             raise RuntimeError("HELIUS_API_KEY is required for confirmed-slot Sniper recovery")
         recovery = ForwardSlotRecovery(
             api_key, self.on_events, telemetry=feed_telemetry,
+            ledger_path=os.path.join(self.cfg.data_dir, 'sniper_dispatch_ledger.json'),
         )
         recovery_task = asyncio.create_task(recovery.run())
         feed = Feed(

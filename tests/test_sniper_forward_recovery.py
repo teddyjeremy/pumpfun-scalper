@@ -201,3 +201,51 @@ def test_dispatch_failure_quarantines_slot_and_worker_continues(monkeypatch):
     asyncio.run(scenario())
     assert seen == ["sig-good"]
     assert any(item["status"] == "canonical_event_dispatch_failed" for item in telemetry)
+
+
+def test_dispatch_ledger_integrated_skips_duplicate_signature_across_slots(monkeypatch, tmp_path):
+    monkeypatch.setattr(forward_recovery, "events_from_transaction", lambda tx: [("create", {"mint": "m"})])
+    seen = []
+    block = {"transactions": [_transaction("sig-ledger")]}
+    async def scenario():
+        coordinator = forward_recovery.ForwardSlotRecovery(
+            "test-key", lambda *args: seen.append(args),
+            fetcher=lambda *args, **kwargs: block,
+            ledger_path=str(tmp_path / "dispatch.json"),
+        )
+        coordinator.enqueue([], "sig-ledger", 101, 1.0)
+        worker = asyncio.create_task(coordinator.run())
+        await asyncio.wait_for(coordinator.queue.join(), timeout=2)
+        coordinator.enqueue([], "sig-ledger", 102, 2.0)
+        await asyncio.wait_for(coordinator.queue.join(), timeout=2)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        report = await coordinator.stop()
+        assert report["ledger_duplicates"] == 1
+    asyncio.run(scenario())
+    assert len(seen) == 1
+
+
+def test_integrated_dispatch_ledger_quarantines_restart_claim(monkeypatch, tmp_path):
+    monkeypatch.setattr(forward_recovery, "events_from_transaction", lambda tx: [("create", {"mint": "m"})])
+    from pumpbot.transaction_dispatch_ledger import TransactionDispatchLedger
+    payload = [{"kind": "create", "event": {"mint": "m"}}]
+    path = str(tmp_path / "dispatch.json")
+    ledger = TransactionDispatchLedger(path)
+    assert ledger.claim("sig-stale", payload) == "claimed"
+    seen = []
+    async def scenario():
+        coordinator = forward_recovery.ForwardSlotRecovery(
+            "test-key", lambda *args: seen.append(args),
+            fetcher=lambda *args, **kwargs: {"transactions": [_transaction("sig-stale")]},
+            ledger_path=path,
+        )
+        coordinator.enqueue([], "sig-stale", 103, 1.0)
+        worker = asyncio.create_task(coordinator.run())
+        await asyncio.wait_for(coordinator.queue.join(), timeout=2)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        report = await coordinator.stop()
+        assert report["ledger_quarantines"] == 1
+    asyncio.run(scenario())
+    assert not seen
