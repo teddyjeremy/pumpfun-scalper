@@ -207,3 +207,12 @@ PR #92 was merged after the corrected restart-quarantine expectation passed Pyth
 PR #87 (`6ddc62baea6d633f7bf408968088486ba10f4a4f`) still passes its prior Python, research replay, and event-driven simulation checks, but its branch base predates main's recent changes and requires reconciliation. Audit of its forward recovery implementation confirms unresolved safety limitations: callback side effects and persisted signature claims are not transactional; if dispatch partially applies then raises, slot-level quarantine may not identify which downstream lane applied the event; range and watermark snapshots are separate writes; and produced-slot range enumeration alone does not establish independent RPC completeness. Therefore PR #87 is not safe to merge as-is. Require targeted fixes and acceptance tests on a branch rebased against current main.
 
 **Status remains NOT READY for one-hour paper observation.** Next integration must explicitly make event application idempotent across each lane's restart boundary, persist lane state and event application/reconciliation consistently, and test partial failures before advancing slot coverage.
+
+
+## Forward dispatch ledger integration increment — 2026-11-29
+
+- Connected the existing durable signature dispatch ledger to the confirmed-slot worker. The worker persists a claim before callback application and completion after callback returns.
+- Sniper supplies a persistent ledger path in its data directory. Completed signatures are skipped on later encounters; conflicting, quarantined, ambiguous restart claims and capacity-exhausted ledger states fail closed and quarantine the current slot rather than dispatching those events.
+- The worker tracks signatures claimed in the current process to prevent a duplicate callback attempt after an in-process callback failure.
+- Added regression coverage for repeated signature dispatch across slots and ambiguous claims recovered from a prior process.
+- Important: this remains a fail-closed at-most-once attempt boundary, not an atomic lane transaction. A callback that partially mutates lanes before failing remains ambiguous and is quarantined; lane-level rollback/reconciliation is not provided. A completed ledger record only confirms callback return, not atomic wallet state persistence. CI and runtime observation must validate this change before use.
