@@ -1,7 +1,7 @@
 """Causal, paper-only execution primitives for forward event observations."""
 from __future__ import annotations
 from dataclasses import dataclass, asdict
-import json, os
+import json, os, math
 
 @dataclass
 class Intent:
@@ -33,12 +33,16 @@ class Fill:
 class VirtualWallet:
     """Independent wallet; reserve-derived fills are reference fills, not chain execution."""
     def __init__(self, lane: str, initial_quote: float, gas_quote: float=0.00002):
+        if not math.isfinite(initial_quote) or initial_quote < 0 or not math.isfinite(gas_quote) or gas_quote < 0:
+            raise ValueError("Balances and gas must be finite and nonnegative")
         self.lane=lane; self.initial=float(initial_quote); self.balance=float(initial_quote)
         self.gas_quote=float(gas_quote); self.position=None; self.orders=[]; self.fills=[]
         self.realized=0.0; self.closed=0; self.pending=None
 
     def submit(self, intent: Intent):
-        if intent.side not in ("buy","sell") or intent.amount_quote < 0 or intent.delay_ms < 0 or intent.expires_ms < 0:
+        if (intent.side not in ("buy","sell") or not all(math.isfinite(x) for x in
+            (intent.amount_quote,intent.delay_ms,intent.expires_ms,intent.created_ms)) or
+            intent.amount_quote < 0 or intent.delay_ms < 0 or intent.expires_ms < 0):
             return False
         if self.pending or (intent.side=="buy" and self.position) or (intent.side=="sell" and not self.position):
             return False
@@ -55,10 +59,12 @@ class VirtualWallet:
         if received_ms<i.created_ms+i.delay_ms: return None
         q=float(ev.get("quote_reserves") or ev.get("virtual_sol_reserves") or 0)
         t=float(ev.get("token_reserves") or ev.get("virtual_token_reserves") or 0)
-        if q<=0 or t<=0: return None
+        if not math.isfinite(q) or not math.isfinite(t) or q<=0 or t<=0: return None
         fee_bps=max(0.0,float(ev.get("fee_bps",0))+float(ev.get("creator_fee_bps",0)))
+        if not math.isfinite(fee_bps) or fee_bps>=10000:
+            self.pending=None
+            return {"status":"rejected","reason":"invalid_fee_rate"}
         fee=fee_bps/10000
-        if fee>=1: return None
         if i.side=="buy":
             spend=i.amount_quote
             if spend<=0 or spend+self.gas_quote>self.balance:
@@ -99,4 +105,4 @@ class JSONL:
     def __init__(self,path): self.path=path
     def write(self,obj):
         os.makedirs(os.path.dirname(self.path) or ".",exist_ok=True)
-        with open(self.path,"a",encoding="utf8") as f: f.write(json.dumps(obj,sort_keys=True)+"\\n")
+        with open(self.path,"a",encoding="utf8") as f: f.write(json.dumps(obj,sort_keys=True)+"\n")
