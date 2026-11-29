@@ -213,3 +213,12 @@ Two consecutive CI attempts failed during test collection because literal escape
 Inspection of the current `pumpbot/forward_recovery.py` head shows that the persistent `dispatched_signatures` set is loaded and serialized, but the shown notification worker and `reconcile_range()` do not consistently consult it or populate it after successful dispatch. The restart/idempotency test therefore does not establish signature-ledger protection in the production paths. In addition, the range reconciler bypasses the notification worker's dispatch-failure quarantine/statistics path, and the range reconciliation cursor advances to `end_slot` after iterating the helper's produced-slot list without a durable per-slot coverage record. The worker and range path remain separate and can race or duplicate downstream dispatch.
 
 This is a source-level finding, not a CI failure. The latest head still has no verified new CI run available from the GitHub workflow-run lookup. The current status remains **NOT READY**. Required correction is a single authoritative serialized slot processor, with durable success/failure records and recovery replay semantics; do not rely on the existing signature ledger as an idempotency guarantee until its actual use is tested in both paths.
+
+
+### Reconciliation ledger follow-up — 2026-11-29 (validation pending)
+
+On PR #87 head `ad825fc9bffc1d4bbd73f39b930c16c7f107e522`, range reconciliation now checks persisted transaction signatures before dispatch and saves signatures after successful callbacks, records completed slots, and clears unresolved status for successfully reconciled slots. The coordinator initialization defect that discarded loaded unresolved-slot state by reinitializing the set was also corrected.
+
+The three workflows on the prior head `9172fc2ae7fef69c911e5707512fe024f0930c80` passed (Python tests, replay tests, and event-driven executable simulation). These results do **not** validate the new follow-up commit `ad825fc9bffc1d4bbd73f39b930c16c7f107e522`; new CI is pending/unavailable at this update.
+
+Remaining blockers: queue worker and range reconciliation still are not one serialized processor; range reconciliation does not yet persist/verify per-slot coverage before advancing the watermark; dispatch callback side effects can still occur before ledger persistence; unresolved slots/overflow are not automatically repaired; restart, partial-dispatch, concurrency and watermark integrity acceptance remain incomplete. **NOT READY**.
