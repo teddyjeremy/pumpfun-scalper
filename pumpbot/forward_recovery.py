@@ -205,47 +205,11 @@ class ForwardSlotRecovery:
             produced = sorted(validated)
             recovered = []
             for slot in produced:
-                if self.processed_slots.get(slot) is True:
+                if slot in self.completed_slots:
+                    self.processed_slots[slot] = True
                     continue
-                try:
-                    block = await self._fetch(slot)
-                except Exception:
-                    self.unresolved_slots.add(slot)
-                    self._save_recovery_ledger()
-                    raise
-                for index, transaction in enumerate(block.get("transactions") or []):
-                    meta = transaction.get("meta") or {}
-                    if meta.get("err") is not None:
-                        continue
-                    signatures = ((transaction.get("transaction") or {}).get("signatures") or [])
-                    if not signatures:
-                        continue
-                    signature = str(signatures[0])
-                    if signature in self.dispatched_signatures:
-                        self._emit("canonical_signature_already_dispatched", slot=slot, signature=signature)
-                        continue
-                    events = events_from_transaction(transaction)
-                    if not events:
-                        continue
-                    obs = self.observations.get(signature)
-                    try:
-                        self.dispatch(events, signature, slot, obs["received_at"] if obs else time.time(),
-                            obs["source_endpoint"] if obs else "confirmed_block_recovery",
-                            {"order_source": "helius_getBlock_confirmed_backfill", "transaction_index": index,
-                             "confirmed_at_ms": int(time.time()*1000), "was_observed_processed": obs is not None})
-                    except Exception as exc:
-                        self.unresolved_slots.add(slot)
-                        self._save_recovery_ledger()
-                        self._emit("canonical_event_dispatch_failed", slot=slot, signature=signature,
-                                   error_type=type(exc).__name__, error=str(exc),
-                                   action="watermark_not_advanced")
-                        raise
-                    self.dispatched_signatures.add(signature)
-                    self._save_recovery_ledger()
-                self.processed_slots[slot] = True
-                self.completed_slots.add(slot)
-                self.unresolved_slots.discard(slot)
-                self._save_recovery_ledger()
+                if not await self._process_slot(slot):
+                    raise RuntimeError("slot processing failed; watermark advancement blocked")
                 recovered.append(slot)
                 self._emit("continuity_slot_reconciled", slot=slot)
             if any(slot not in self.completed_slots for slot in produced):
@@ -264,8 +228,11 @@ class ForwardSlotRecovery:
             self._emit("continuity_watermark_advanced", watermark=self.watermark, produced_slots=len(recovered))
             return {"from_slot": start, "to_slot": end_slot, "recovered": recovered, "watermark": self.watermark}
 
-    async def _process_slot(self, slot: int):
-        """Process one slot while the shared reconciliation lock is held."""
+    async def _process_slot(self, slot: int) -> bool:
+        """Authoritative serialized slot processor; caller holds the lock."""
+        if slot in self.completed_slots:
+            self.processed_slots[slot] = True
+            return True
         self.in_flight_slot = slot
         try:
             try:
@@ -279,7 +246,7 @@ class ForwardSlotRecovery:
                            attempts=self.max_fetch_attempts,
                            error_type=type(exc).__name__, error=str(exc),
                            action="slot_terminally_unresolved_no_strategy_dispatch")
-                return
+                return False
             transactions = block.get("transactions") or []
             dispatched = 0
             for transaction_index, transaction in enumerate(transactions):
@@ -314,7 +281,7 @@ class ForwardSlotRecovery:
                     self.unresolved_slots.add(slot)
                     self._save_recovery_ledger()
                     self.processed_slots[slot] = False
-                    return
+                    return False
                 self.dispatched_signatures.add(signature)
                 self._save_recovery_ledger()
                 self.stats["transactions_dispatched"] += 1
@@ -328,6 +295,8 @@ class ForwardSlotRecovery:
             self.unresolved_slots.discard(slot)
             self.quarantined_slots.discard(slot)
             self._save_recovery_ledger()
+            self.processed_slots[slot] = True
+            return True
         except asyncio.CancelledError:
             self.unresolved_slots.add(slot)
             self._save_recovery_ledger()
@@ -341,7 +310,10 @@ class ForwardSlotRecovery:
             slot = await self.queue.get()
             try:
                 async with self.reconciliation_lock:
-                    await self._process_slot(slot)
+                    if slot in self.completed_slots:
+                        self._emit("queued_slot_already_completed", slot=slot)
+                    else:
+                        await self._process_slot(slot)
             finally:
                 self.pending_slots.discard(slot)
                 self.queue.task_done()
