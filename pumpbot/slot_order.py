@@ -223,10 +223,11 @@ def rows_from_block(
             continue
         signature = signatures[0]
         meta = transaction.get("meta") or {}
-        logs = meta.get("logMessages") or []
-        if not logs:
+        # Do not gate decoding on logMessages: Pump emit_cpi! events are
+        # carried in meta.innerInstructions and remain recoverable when logs
+        # are absent or truncated.
+        if not (meta.get("logMessages") or []):
             transactions_without_logs += 1
-            continue
         event_index = 0
         for kind, event in events_from_transaction(transaction):
             if kind != "trade" or event.get("mint") not in target_mints:
