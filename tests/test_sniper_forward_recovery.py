@@ -226,7 +226,8 @@ def test_dispatch_ledger_integrated_skips_duplicate_signature_across_slots(monke
     assert len(seen) == 1
 
 
-def test_integrated_dispatch_ledger_quarantines_restart_claim(tmp_path):
+def test_integrated_dispatch_ledger_quarantines_restart_claim(monkeypatch, tmp_path):
+    monkeypatch.setattr(forward_recovery, "events_from_transaction", lambda tx: [("create", {"mint": "m"})])
     from pumpbot.transaction_dispatch_ledger import TransactionDispatchLedger
     payload = [{"kind": "create", "event": {"mint": "m"}}]
     path = str(tmp_path / "dispatch.json")
