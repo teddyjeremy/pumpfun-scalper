@@ -56,3 +56,55 @@ Tests cover delay eligibility, mint matching, lifecycle, accounting output, fee 
 ## Feed telemetry foundation (added; not yet observation-ready)
 
 `pumpbot/feed.py` now reports endpoint connect/disconnect, reconnect gaps, duplicate signatures, signatures without decoded events, notification counts, per-endpoint message counts, decoded event counts and last-message timestamps through a callback. Sniper journals these records. This is operational telemetry, not completeness verification: websocket `logsSubscribe` still lacks historical catch-up, provider completeness guarantees, transaction-level CPI recovery for this intake path, and slot continuity reconciliation. Processed-commitment logs and upstream signature deduplication can suppress/omit data. Four paper portfolios remain unwired; no observation session should be interpreted as started.
+
+
+## Repository integration audit — 2026-11-29
+
+This section supersedes older status statements above where they conflict with the source/workflow audit below. It records what is present versus what is actually connected. A passing unit-test workflow is not a market observation.
+
+### Existing components and verified boundaries
+
+| Component | Existing implementation | Verified connection / limitation |
+|---|---|---|
+| Helius K/B observation | `.github/workflows/helius-paper-observation.yml` | Runs `python -m pumpbot.bot` with `LANES=K,B`, performs pytest first, then reports and uploads data. It is the legacy K/B observer, not the Sniper four-lane execution observer. |
+| Sniper forward workflow | `.github/workflows/sniper-forward-paper-observation.yml` | Currently checks the Helius key, installs dependencies and runs pytest. Its own safety attestation explicitly says feed-to-four-lane wiring is not connected and the run is NOT a market observation. |
+| WebSocket feed | `pumpbot/feed.py` | Connects to configured endpoints, subscribes to Pump program logs, deduplicates signatures, decodes logs and calls `on_events(evs, sig, slot, recv)`. It emits connection, disconnection, reconnect-gap, duplicate-signature, decoded-event and no-decoded-event telemetry. It has no historical catch-up or authoritative completeness reconciliation. |
+| Sniper event audit | `pumpbot/sniper_event_audit.py` | Audits event envelopes after decoding and as the Sniper callback receives them. It does not restore missing provider events, reorder the stream, or distinguish a conflicting duplicate payload from an exact duplicate by content hash. |
+| Generic virtual execution primitives | `pumpbot/live_exec_sim.py` | Provides `Intent`, `Fill`, `VirtualWallet` and append-only JSONL writing. It is not evidence that strategy signals from Sniper are submitted to these wallets. |
+| Chronological curve replay | `pumpbot/sniper_event_sim.py` | Replays archived transaction/tape datasets using exact integer curve quote helpers and validates observed transitions. This is an offline dataset simulator, not the live-feed adapter for the forward workflow. |
+| Shortlisted strategy lanes | `pumpbot/sniper.py`, `confirmation_lane.py` | Related historical lane logic exists, but the readiness audit does not establish four independent forward signal adapters wired into the event-driven simulator. Freeze exact settings and source revisions before any comparative observation. |
+| CPI recovery | Existing recovery work from PR #69 | Restores missing CPI events in the historical archive/reconstruction workflow. The current WebSocket forward intake path is not shown invoking that recovery path transaction-by-transaction. |
+
+### Concrete integration conclusion
+
+The repository contains reusable building blocks, but the forward Sniper observation is not yet end-to-end connected. In particular, the two workflows must not be conflated:
+
+- The Helius workflow is an operational K/B paper-observation workflow with reporting and artifact upload.
+- The Sniper forward workflow is currently a dependency/test/safety-validation workflow only.
+- The feed callback, Sniper event audit, historical lane logic, generic `VirtualWallet` primitives and offline curve replay are separate capabilities. Their presence in the same repository does not prove a connected signal-to-order-to-fill-to-ledger path.
+
+### Remaining integration gaps (deduplicated)
+
+1. **Live event intake contract:** define and test one canonical event envelope carrying mint, signature, slot, transaction/event index, event type, receive time and source provenance from Feed through Sniper.
+2. **Recovery and completeness:** connect the CPI/transaction recovery mechanism to forward intake where supported; reconcile slot/signature coverage after disconnects. Telemetry alone is not catch-up.
+3. **Integrity semantics:** distinguish exact duplicate events from conflicting payloads sharing a signature/index; validate field types and required metadata; persist counters without relying only on bounded in-memory records.
+4. **Strategy adapters:** freeze the four shortlisted lane definitions and settings; prove each consumes the same causal event stream while maintaining independent state and virtual capital. Do not reuse K/B lanes as a substitute.
+5. **Execution adapter:** explicitly connect each frozen signal to a lane-specific virtual wallet/order lifecycle. Keep trigger time distinct from eligible fill time; model expiry, rejected/unfilled orders, entry/exit fees, gas, and open positions.
+6. **State persistence:** prove wallet, pending-order, position and ledger state can be restored after process restart without duplicate fills or lost positions.
+7. **Session lifecycle and artifacts:** graceful shutdown must finalize all lanes and publish feed telemetry, integrity audit, signals, orders, fills, per-lane ledgers, unresolved pending/open positions, and a session completeness report.
+8. **Workflow gate:** the Sniper workflow must remain clearly labelled validation-only until the preceding path is implemented and independently tested. Only then can a separately labelled forward paper-observation run be considered.
+
+### No-repeat implementation policy
+
+Before adding code, check the existing implementations and tests named in this document. Extend them rather than creating parallel feed, event-audit, wallet, replay, or reporting systems. Do not rerun historical strategy sweeps already documented in the research history; the next validation target is integration correctness and artifact completeness, not another parameter search.
+
+### Acceptance criteria for a one-hour Sniper paper observation
+
+- The workflow executes the Sniper feed-to-strategy-to-virtual-execution path, not just pytest.
+- Four isolated paper lanes have frozen configuration and independent wallet/ledger state.
+- Every decision and virtual order can be traced to source signature, slot, event index and timestamps.
+- Entry and exit fills occur only on eligible later events under documented delay/expiry rules.
+- Feed gaps, reconnects, duplicate/conflicting events, recovery provenance and missing coverage are reported.
+- Restart and graceful-shutdown tests preserve pending orders, open positions and final balances.
+- The final artifact contains a complete session summary and explicitly lists unresolved/incomplete records.
+- No private key, signer, transaction submission, or real-money execution is introduced.
