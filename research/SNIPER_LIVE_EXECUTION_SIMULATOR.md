@@ -279,3 +279,8 @@ The latest PR #87 head (`8e593e9ed82aece78ad803ac692bf92df3038a75`) failed Pytho
 ### Parallel paper-execution persistence review — 2026-11-29
 
 While CI/recovery validation is pending, reviewed the existing `pumpbot/live_exec_sim.py` and `tests/test_live_exec_sim.py` rather than rebuilding execution primitives. The virtual wallet already models delayed intent matching, reserve-based buy/sell fills, fees/gas, position lifecycle, expiry, and a simple JSONL append writer. Acceptance gap identified: wallet balances, pending intents, positions, and fill state are in-memory; the JSONL helper appends records but does not itself provide event-key deduplication, transactional recovery, or state restoration. This is a review finding, not a validated implementation. Simulator persistence/restart and event-idempotency tests must be added before the observation gate. No real order execution is involved.
+
+
+### Corrected authoritative slot-state CI — 2026-11-29
+
+The corrected PR #87 head `6ddc62baea6d633f7bf408968088486ba10f4a4f` has completed all three observed pull-request workflows successfully: Python tests, research replay tests, and the sniper event-driven executable simulation. This validates the CI correction at this commit, not the outstanding recovery acceptance requirements or paper-trading readiness. The PR remains open. **NOT READY**.
