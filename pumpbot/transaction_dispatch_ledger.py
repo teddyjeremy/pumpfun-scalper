@@ -1,17 +1,13 @@
 """Crash-aware transaction dispatch ledger for paper-feed callbacks.
 
-A transaction is claimed before downstream dispatch. A crash after claim but
-before completion leaves an ambiguous record; it is quarantined and never
-automatically replayed. This is fail-closed (may lose an event batch) rather
-than pretending partial callbacks are atomic. Single-process coordinator only.
+A claim left by a previous process is ambiguous and is quarantined, not replayed.
+This fail-closed primitive is single-process and is not an atomic callback ledger.
 """
 from __future__ import annotations
-
 import hashlib
 import json
 import os
 from collections import OrderedDict
-
 
 class TransactionDispatchLedger:
     def __init__(self, path: str, *, capacity: int = 100_000):
@@ -25,15 +21,22 @@ class TransactionDispatchLedger:
                 raw = json.load(f)
             if not isinstance(raw, dict) or raw.get("schema_version") != 1 or not isinstance(raw.get("records"), dict):
                 raise ValueError("invalid dispatch ledger")
+            if len(raw["records"]) > capacity:
+                raise ValueError("ledger exceeds configured capacity; explicit reconciliation required")
             for key, record in raw["records"].items():
-                if not isinstance(key, str) or not isinstance(record, dict) or record.get("state") not in ("claimed", "completed", "conflict", "quarantined"):
+                if (not isinstance(key, str) or not isinstance(record, dict)
+                        or record.get("state") not in ("claimed", "completed", "conflict", "quarantined")):
                     raise ValueError("invalid dispatch ledger record")
                 digest = record.get("digest")
                 if not isinstance(digest, str) or len(digest) != 64:
                     raise ValueError("invalid dispatch ledger digest")
                 self.records[key] = record
-            # Any claim left behind by a previous process is ambiguous: callback\n            # effects may have happened before the crash. Quarantine on startup.\n            stale_claims = [key for key, rec in self.records.items() if rec["state"] == "claimed"]\n            for key in stale_claims:\n                self.records[key]["state"] = "quarantined"\n            if stale_claims:\n                self._persist()\n            if len(self.records) > capacity:
-                raise ValueError("ledger exceeds configured capacity; explicit reconciliation required")
+            # Claims left by a prior process may represent partial callback effects.
+            stale_claims = [key for key, rec in self.records.items() if rec["state"] == "claimed"]
+            for key in stale_claims:
+                self.records[key]["state"] = "quarantined"
+            if stale_claims:
+                self._persist()
 
     @staticmethod
     def digest(payload) -> str:
@@ -44,8 +47,7 @@ class TransactionDispatchLedger:
         os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf8") as f:
-            json.dump({"schema_version": 1, "records": dict(self.records)}, f,
-                      sort_keys=True, allow_nan=False)
+            json.dump({"schema_version": 1, "records": dict(self.records)}, f, sort_keys=True, allow_nan=False)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, self.path)
