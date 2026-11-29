@@ -294,3 +294,8 @@ Source inspection of `pumpbot/sniper_event_audit.py` and `Sniper.on_events()` id
 ### Duplicate-event rejection patch submitted — 2026-11-29
 
 Draft PR #89 (`feat/sniper-event-idempotency-enforcement`, commit `3cb4d359ffec1afbfafdf01988e85783866cab75`) adds a rejection branch in `Sniper.on_events()` for audit-detected repeated signature/event-index envelopes (exact duplicates or conflicting payloads), logging the rejection and skipping downstream strategy handling. Ordering warnings are not used to suppress events. CI had not yet reported runs at documentation time; implementation remains pending validation. The guard uses the existing bounded in-memory audit and therefore is not restart durable or atomic. **NOT READY**.
+
+
+### Duplicate-event rejection patch regression — 2026-11-29
+
+CI for PR #89 commit `3cb4d359ffec1afbfafdf01988e85783866cab75` failed 3 existing strategy tests (181 passed, 2 skipped). Review of failures shows the proposed suppression used the event-integrity audit's `(signature,event_index)` duplicate classification, but event index is assigned per callback and resets between callbacks. Legitimate decoded events of one transaction signature delivered separately can therefore be falsely suppressed. The suppression branch was removed in commit `061a0693375a35b854036bae6fd8c8d38000c041`. This PR no longer claims runtime duplicate rejection; fresh CI is pending. The audit must not be used as a dispatch suppression key until a stable transaction event identity/index across callback boundaries is established. **NOT READY**.
