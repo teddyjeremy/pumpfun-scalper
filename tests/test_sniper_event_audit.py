@@ -32,3 +32,19 @@ def test_audit_record_retention_is_bounded_but_total_count_tracks():
     assert report["events_seen"]==3
     assert report["records_retained"]==2
     assert [r["envelope"]["signature"] for r in report["records"]]==["s1","s2"]
+
+
+def test_conflicting_duplicate_event_payload_is_distinguished():
+    a = EventIntegrityAudit()
+    first = Envelope("sig", 1, 100, 0, "trade", "mint", "digest-a", "endpoint-a")
+    conflict = Envelope("sig", 1, 101, 0, "trade", "mint", "digest-b", "endpoint-b")
+    assert a.ingest(first)["issues"] == []
+    assert "conflicting_duplicate_event" in a.ingest(conflict)["issues"]
+
+def test_invalid_event_type_and_wrong_numeric_types_are_flagged():
+    a = EventIntegrityAudit()
+    record = a.ingest(Envelope("sig", True, True, False, "unknown"))
+    assert set(record["issues"]) == {
+        "missing_or_invalid_slot", "invalid_receive_time",
+        "invalid_event_index", "invalid_event_type",
+    }
