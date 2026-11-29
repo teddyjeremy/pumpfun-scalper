@@ -195,7 +195,12 @@ class ForwardSlotRecovery:
             for slot in produced:
                 if self.processed_slots.get(slot) is True:
                     continue
-                block = await self._fetch(slot)
+                try:
+                    block = await self._fetch(slot)
+                except Exception:
+                    self.unresolved_slots.add(slot)
+                    self._save_recovery_ledger()
+                    raise
                 for index, transaction in enumerate(block.get("transactions") or []):
                     meta = transaction.get("meta") or {}
                     if meta.get("err") is not None:
