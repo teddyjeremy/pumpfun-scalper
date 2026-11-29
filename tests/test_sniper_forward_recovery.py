@@ -1,0 +1,101 @@
+import asyncio
+
+from pumpbot import forward_recovery
+
+
+def _transaction(signature):
+    return {
+        "transaction": {"signatures": [signature]},
+        "meta": {"logMessages": None, "innerInstructions": [{"index": 0, "instructions": []}]},
+    }
+
+
+def test_confirmed_slot_dispatches_cpi_only_transactions_in_block_order(monkeypatch):
+    decoded = {
+        "mint": "mint",
+        "timestamp": 100,
+        "virtual_sol_reserves": 10,
+        "virtual_token_reserves": 20,
+    }
+    monkeypatch.setattr(
+        forward_recovery, "events_from_transaction",
+        lambda tx: [("create", {**decoded, "mint": tx["transaction"]["signatures"][0]})],
+    )
+    seen = []
+    block = {"transactions": [_transaction("sig-b"), _transaction("sig-a")]}
+
+    def fetcher(slot, api_key, delay_seconds=0):
+        assert slot == 77
+        assert api_key == "test-key"
+        return block
+
+    async def scenario():
+        coordinator = forward_recovery.ForwardSlotRecovery(
+            "test-key", lambda *args: seen.append(args), fetcher=fetcher,
+        )
+        coordinator.enqueue([], "sig-a", 77, 10.0, "provider-a")
+        coordinator.enqueue([], "sig-b", 77, 9.0, "provider-b")
+        assert coordinator.queue.qsize() == 1
+        worker = asyncio.create_task(coordinator.run())
+        await asyncio.wait_for(coordinator.queue.join(), timeout=2)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        report = await coordinator.stop()
+        assert report["slots_recovered"] == 1
+        assert report["events_dispatched"] == 2
+
+    asyncio.run(scenario())
+    assert [args[1] for args in seen] == ["sig-b", "sig-a"]
+    assert seen[0][4] == "provider-b"
+    assert seen[0][5]["transaction_index"] == 0
+    assert seen[1][5]["transaction_index"] == 1
+    assert seen[1][5]["order_source"] == "helius_getBlock_confirmed"
+
+
+def test_failed_confirmed_slot_is_quarantined_and_worker_survives():
+    telemetry = []
+    seen = []
+
+    def fetcher(slot, api_key, delay_seconds=0):
+        if slot == 10:
+            raise RuntimeError("not confirmed")
+        return {"transactions": [_transaction("sig-ok")]}
+
+    async def scenario():
+        coordinator = forward_recovery.ForwardSlotRecovery(
+            "test-key", lambda *args: seen.append(args),
+            telemetry=telemetry.append, fetcher=fetcher,
+        )
+        coordinator.enqueue([], "sig-fail", 10, 1.0)
+        coordinator.enqueue([], "sig-ok", 11, 2.0)
+        worker = asyncio.create_task(coordinator.run())
+        await asyncio.wait_for(coordinator.queue.join(), timeout=2)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        report = await coordinator.stop()
+        assert report["fetch_failures"] == 1
+        assert report["slots_recovered"] == 1
+
+    asyncio.run(scenario())
+    assert [item[1] for item in seen] == ["sig-ok"]
+    assert any(item["status"] == "confirmed_block_fetch_failed" for item in telemetry)
+
+
+def test_recovery_queue_is_bounded_and_reports_overflow():
+    telemetry = []
+
+    async def scenario():
+        coordinator = forward_recovery.ForwardSlotRecovery(
+            "test-key", lambda *args: None, telemetry=telemetry.append,
+            fetcher=lambda *args, **kwargs: {"transactions": []},
+            max_pending_slots=1,
+        )
+        coordinator.enqueue([], "sig-1", 1, 1.0)
+        coordinator.enqueue([], "sig-2", 2, 2.0)
+        assert coordinator.queue.qsize() == 1
+        report = await coordinator.stop()
+        assert report["queue_overflow"] == 1
+        assert report["queued_slots_at_shutdown"] == [1]
+
+    asyncio.run(scenario())
+    assert any(item["status"] == "slot_queue_overflow" for item in telemetry)
