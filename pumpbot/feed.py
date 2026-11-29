@@ -32,6 +32,7 @@ class Feed:
         self.decoded_events = 0
         self.notification_count = 0
         self._connected_at: dict[str, float] = {}
+        self._disconnected_at: dict[str, float] = {}
 
     def _telemetry(self, name, status, **fields):
         record = {"endpoint": name, "status": status, "at_ms": int(time.time() * 1000), **fields}
@@ -62,10 +63,10 @@ class Feed:
                     await ws.send(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "logsSubscribe",
                                               "params": [{"mentions": [PUMP_PROGRAM]}, {"commitment": "processed"}]}))
                     now = time.time()
-                    prior_disconnect = self._connected_at.get(name)
+                    gap_seconds = (now - self._disconnected_at.pop(name)) if name in self._disconnected_at else None
                     self.connections[name] = self.connections.get(name, 0) + 1
                     self._connected_at[name] = now
-                    self._telemetry(name, "connected", reconnect=bool(prior_disconnect), connection_count=self.connections[name])
+                    self._telemetry(name, "connected", reconnect=gap_seconds is not None, gap_seconds=gap_seconds, connection_count=self.connections[name])
                     self.log(f"feed connected: {name}")
                     backoff = 1
                     async for raw in ws:
@@ -100,6 +101,7 @@ class Feed:
                 raise
             except Exception as e:
                 self.disconnects[name] = self.disconnects.get(name, 0) + 1
+                self._disconnected_at[name] = time.time()
                 self._telemetry(name, "disconnected", error_type=type(e).__name__, retry_seconds=backoff,
                                 disconnect_count=self.disconnects[name])
                 self.log(f"feed {name} dropped: {type(e).__name__}; reconnect in {backoff}s")
