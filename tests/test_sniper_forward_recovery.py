@@ -286,3 +286,26 @@ def test_retry_unresolved_requeues_bounded_slots():
     assert queued == [4,5]
     assert c.pending_slots == {4,5}
     assert c.unresolved_slots == {4,5,6}
+
+
+def test_quarantined_slot_clears_quarantine_after_repair(monkeypatch):
+    monkeypatch.setattr(forward_recovery, "events_from_transaction",
+        lambda tx: [("create", {"mint": tx["transaction"]["signatures"][0]})])
+    calls={"n":0}
+    def dispatch(*args):
+        calls["n"]+=1
+        if calls["n"]==1: raise RuntimeError("temporary")
+    async def scenario():
+        c=forward_recovery.ForwardSlotRecovery("key",dispatch,
+            fetcher=lambda *a,**kw:{"transactions":[_transaction("repair-sig")]})
+        c.enqueue([], "repair-sig", 70, 1.0)
+        worker=asyncio.create_task(c.run())
+        await asyncio.wait_for(c.queue.join(),timeout=2)
+        assert 70 in c.quarantined_slots and 70 in c.unresolved_slots
+        c.retry_unresolved()
+        await asyncio.wait_for(c.queue.join(),timeout=2)
+        worker.cancel(); await asyncio.gather(worker,return_exceptions=True)
+        assert 70 not in c.quarantined_slots
+        assert 70 not in c.unresolved_slots
+        assert c.completed_slots == {70}
+    asyncio.run(scenario())
