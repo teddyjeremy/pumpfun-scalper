@@ -100,3 +100,64 @@ def test_recovery_queue_is_bounded_and_reports_overflow():
 
     asyncio.run(scenario())
     assert any(item["status"] == "slot_queue_overflow" for item in telemetry)
+
+def test_failed_chain_transaction_is_never_dispatched(monkeypatch):
+    monkeypatch.setattr(
+        forward_recovery, "events_from_transaction",
+        lambda tx: [("create", {"mint": tx["transaction"]["signatures"][0]})],
+    )
+    seen = []
+
+    async def scenario():
+        block = {"transactions": [
+            {**_transaction("sig-failed"), "meta": {"err": {"InstructionError": [0, "Custom"]}}},
+            _transaction("sig-success"),
+        ]}
+        coordinator = forward_recovery.ForwardSlotRecovery(
+            "test-key", lambda *args: seen.append(args),
+            fetcher=lambda *args, **kwargs: block,
+        )
+        coordinator.enqueue([], "sig-failed", 90, 1.0)
+        worker = asyncio.create_task(coordinator.run())
+        await asyncio.wait_for(coordinator.queue.join(), timeout=2)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    asyncio.run(scenario())
+    assert [item[1] for item in seen] == ["sig-success"]
+
+
+def test_dispatch_failure_quarantines_slot_and_worker_continues(monkeypatch):
+    monkeypatch.setattr(
+        forward_recovery, "events_from_transaction",
+        lambda tx: [("create", {"mint": tx["transaction"]["signatures"][0]})],
+    )
+    seen = []
+    telemetry = []
+
+    def dispatch(events, signature, *args):
+        if signature == "sig-bad":
+            raise ValueError("test dispatch failure")
+        seen.append(signature)
+
+    def fetcher(slot, api_key, delay_seconds=0):
+        signature = "sig-bad" if slot == 91 else "sig-good"
+        return {"transactions": [_transaction(signature)]}
+
+    async def scenario():
+        coordinator = forward_recovery.ForwardSlotRecovery(
+            "test-key", dispatch, telemetry=telemetry.append, fetcher=fetcher,
+        )
+        coordinator.enqueue([], "sig-bad", 91, 1.0)
+        coordinator.enqueue([], "sig-good", 92, 2.0)
+        worker = asyncio.create_task(coordinator.run())
+        await asyncio.wait_for(coordinator.queue.join(), timeout=2)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        report = await coordinator.stop()
+        assert report["dispatch_failures"] == 1
+        assert report["slots_recovered"] == 1
+
+    asyncio.run(scenario())
+    assert seen == ["sig-good"]
+    assert any(item["status"] == "canonical_event_dispatch_failed" for item in telemetry)
