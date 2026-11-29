@@ -1,0 +1,175 @@
+"""Forward processed-feed to confirmed-block event recovery.
+
+Notifications are only wake-up/observation hints. Strategy callbacks receive
+canonical events decoded from confirmed blocks, never the processed log payload.
+This module is paper/research infrastructure and never submits transactions.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+from collections import OrderedDict
+from typing import Callable
+
+from .events import events_from_transaction
+
+
+class ForwardSlotRecovery:
+    """Bounded asynchronous slot coordinator for canonical confirmed events."""
+
+    def __init__(
+        self,
+        api_key: str,
+        dispatch: Callable,
+        telemetry: Callable | None = None,
+        *,
+        fetcher: Callable | None = None,
+        max_pending_slots: int = 256,
+        retained_signatures: int = 50_000,
+        retained_slots: int = 10_000,
+    ):
+        if max_pending_slots < 1 or retained_signatures < 1 or retained_slots < 1:
+            raise ValueError("recovery bounds must be positive")
+        if fetcher is None:
+            from .slot_order import fetch_confirmed_block
+            fetcher = fetch_confirmed_block
+        self.api_key = api_key
+        self.dispatch = dispatch
+        self.telemetry = telemetry
+        self.fetcher = fetcher
+        self.queue: asyncio.Queue[int] = asyncio.Queue(maxsize=max_pending_slots)
+        self.pending_slots: set[int] = set()
+        self.observations: OrderedDict[str, dict] = OrderedDict()
+        self.processed_slots: OrderedDict[int, bool] = OrderedDict()
+        self.retained_signatures = retained_signatures
+        self.retained_slots = retained_slots
+        self.stats = {
+            "notifications": 0, "slots_queued": 0, "slots_recovered": 0,
+            "transactions_dispatched": 0, "events_dispatched": 0,
+            "fetch_failures": 0, "missing_slot": 0, "queue_overflow": 0,
+            "late_notifications": 0,
+        }
+        self.stopping = False
+
+    def _emit(self, status: str, **fields):
+        if self.telemetry:
+            self.telemetry({
+                "status": status, "at_ms": int(time.time() * 1000),
+                "component": "forward_slot_recovery", **fields,
+            })
+
+    def enqueue(self, events, signature, slot, received_at, source_endpoint=""):
+        """Synchronous, non-blocking feed callback. Processed events are not dispatched."""
+        self.stats["notifications"] += 1
+        if isinstance(slot, bool) or not isinstance(slot, int) or slot <= 0:
+            self.stats["missing_slot"] += 1
+            self._emit("notification_missing_slot", signature=signature)
+            return
+        if not signature:
+            self._emit("notification_missing_signature", slot=slot)
+            return
+        self.observations[str(signature)] = {
+            "received_at": float(received_at),
+            "source_endpoint": str(source_endpoint or ""),
+        }
+        self.observations.move_to_end(str(signature))
+        while len(self.observations) > self.retained_signatures:
+            self.observations.popitem(last=False)
+
+        if slot in self.processed_slots:
+            self.stats["late_notifications"] += 1
+            self._emit("notification_for_already_recovered_slot",
+                       slot=slot, signature=str(signature))
+            return
+        if slot in self.pending_slots:
+            return
+        try:
+            self.queue.put_nowait(slot)
+        except asyncio.QueueFull:
+            self.stats["queue_overflow"] += 1
+            self._emit("slot_queue_overflow", slot=slot, signature=str(signature),
+                       action="not_dispatched")
+            return
+        self.pending_slots.add(slot)
+        self.stats["slots_queued"] += 1
+        self._emit("slot_queued", slot=slot)
+
+    async def _fetch(self, slot: int) -> dict:
+        return await asyncio.to_thread(
+            self.fetcher, slot, self.api_key, delay_seconds=0
+        )
+
+    async def run(self):
+        """Drain queued slots until cancelled; RPC work never blocks feed intake."""
+        while True:
+            slot = await self.queue.get()
+            try:
+                try:
+                    block = await self._fetch(slot)
+                except Exception as exc:
+                    self.stats["fetch_failures"] += 1
+                    self._emit("confirmed_block_fetch_failed", slot=slot,
+                               error_type=type(exc).__name__, error=str(exc),
+                               action="slot_quarantined_no_strategy_dispatch")
+                    continue
+
+                transactions = block.get("transactions") or []
+                dispatched = 0
+                for transaction_index, transaction in enumerate(transactions):
+                    tx = transaction.get("transaction") or {}
+                    signatures = tx.get("signatures") or []
+                    if not signatures:
+                        self._emit("confirmed_transaction_missing_signature",
+                                   slot=slot, transaction_index=transaction_index)
+                        continue
+                    signature = str(signatures[0])
+                    decoded = events_from_transaction(transaction)
+                    if not decoded:
+                        continue
+                    observation = self.observations.get(signature)
+                    received_at = (
+                        observation["received_at"] if observation
+                        else time.time()
+                    )
+                    source = (
+                        observation["source_endpoint"] if observation
+                        else "confirmed_block_recovery"
+                    )
+                    recovery = {
+                        "order_source": "helius_getBlock_confirmed",
+                        "transaction_index": transaction_index,
+                        "confirmed_at_ms": int(time.time() * 1000),
+                        "was_observed_processed": observation is not None,
+                    }
+                    self.dispatch(
+                        decoded, signature, slot, received_at, source, recovery
+                    )
+                    self.stats["transactions_dispatched"] += 1
+                    self.stats["events_dispatched"] += len(decoded)
+                    dispatched += 1
+
+                self.stats["slots_recovered"] += 1
+                self._emit("confirmed_slot_dispatched", slot=slot,
+                           block_transactions=len(transactions),
+                           transactions_dispatched=dispatched)
+                self.processed_slots[slot] = True
+                self.processed_slots.move_to_end(slot)
+                while len(self.processed_slots) > self.retained_slots:
+                    self.processed_slots.popitem(last=False)
+            finally:
+                self.pending_slots.discard(slot)
+                self.queue.task_done()
+
+    async def stop(self):
+        """Report queued slots; do not silently claim they were recovered."""
+        self.stopping = True
+        queued = list(self.queue._queue)
+        if queued:
+            self._emit("shutdown_with_unresolved_slots", slots=queued,
+                       unresolved_count=len(queued))
+        return {
+            **self.stats,
+            "pending_slots": sorted(self.pending_slots),
+            "queued_slots_at_shutdown": queued,
+            "queue_capacity": self.queue.maxsize,
+        }
