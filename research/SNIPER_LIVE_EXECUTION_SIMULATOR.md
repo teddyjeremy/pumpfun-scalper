@@ -193,3 +193,8 @@ PR #87 (`feat/confirmed-slot-continuity-recovery`) is 22 commits ahead of its me
 ## Current gate
 
 **One-hour four-lane paper observation remains NOT READY.** The next work must establish event-level stable idempotency, crash-safe lane application or an equivalent replay-safe protocol, restart-safe gap repair and confirmed coverage, integration of the four shortlisted strategy adapters with four independent persisted virtual wallets, and acceptance tests for duplicate/conflict/partial dispatch, ordering, gaps, restart, overflow, RPC failures, and fill accounting. The observation must remain paper-only.
+
+
+## Durable dispatch ledger primitive — PR #92 (2026-11-29)
+
+A draft PR (#92) introduces a durable signature/payload transaction dispatch ledger: claims are persisted before downstream work, completion is persisted after, conflicts are recorded, and capacity exhaustion is fail-closed. The tests cover persistence/restart, duplicate claim state, conflict, capacity, and malformed snapshots. CI is queued as of this update. This is intentionally **not integrated into Sniper dispatch**: a persisted claim with no completion is ambiguous after a crash and must be quarantined pending reconciliation, not blindly retried. The primitive does not provide atomic multi-lane side effects, durable slot-gap coverage, or full observation readiness.
