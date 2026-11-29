@@ -32,7 +32,8 @@ class EventIntegrityAudit:
         if not isinstance(e.slot, int) or isinstance(e.slot, bool) or e.slot < 0: issues.append("missing_or_invalid_slot")
         if not isinstance(e.received_ms, int) or isinstance(e.received_ms, bool) or e.received_ms < 0: issues.append("invalid_receive_time")
         if not isinstance(e.event_index, int) or isinstance(e.event_index, bool) or e.event_index < 0: issues.append("invalid_event_index")
-        if e.event_type not in ("create", "trade", "complete"): issues.append("invalid_event_type")
+        if not isinstance(e.event_type, str) or not e.event_type: issues.append("missing_event_type")
+        elif e.event_type not in ("create", "trade", "complete"): issues.append("invalid_event_type")
         key=(e.signature,e.event_index)
         previous_digest = self.seen.get(key) if e.signature and isinstance(e.event_index, int) else None
         if previous_digest is not None:
