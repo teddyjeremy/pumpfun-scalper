@@ -259,3 +259,13 @@ Additional source review of this head found continuity-state coupling defects/ri
 - A range coverage record certifies only the RPC `getBlocks` response as received and processed, not independent provider completeness; persisted coverage and watermark writes are separate files/operations and are not demonstrated atomic across crash boundaries.
 
 These findings expand acceptance requirements: reconcile live slot completions against the authoritative durable cursor; restore completed/unresolved/quarantined slot state into the processing decision path; establish event-level downstream idempotency or an atomic downstream commit protocol; and test restart/crash at each persistence boundary, queued slots spanning range calls, late/out-of-order feed slots, and automatic repair. Status remains **NOT READY**; no paper observation is started.
+
+
+### Authoritative slot-state processor increment — PR #87, validation pending (2026-11-29)
+
+- The range reconciler now calls the same serialized slot processor used by the notification worker rather than duplicating block fetch/decode/dispatch logic. The reconciliation lock remains held through this shared processing call.
+- Durable completed slots and quarantined slots are restored into the runtime slot cache on coordinator startup; persisted completed-slot membership is checked by the enqueue path and authoritative processor to suppress duplicate completed-slot dispatch.
+- Range reconciliation now skips slots already durably completed and certifies coverage using the restored durable completion set, rather than only the bounded runtime cache.
+- Added tests for completed-slot restoration across restart, range coverage reusing a previously completed slot without dispatch, and worker/range overlap suppressing duplicate dispatch.
+
+This is a source increment, not a guarantee of atomic downstream dispatch, completeness of RPC range results, or proof of crash-safe watermark/ledger commit. CI is pending. Partial dispatch followed by process failure remains a fundamental replay/idempotency boundary requiring additional tests and design work. **NOT READY**.
