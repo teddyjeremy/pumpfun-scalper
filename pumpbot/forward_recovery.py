@@ -285,7 +285,9 @@ class ForwardSlotRecovery:
                     dispatched += 1
 
                 if dispatched < 0:
-                    self.processed_slots[slot] = False  # terminally quarantined\n                    self.quarantined_slots.add(slot)\n                    self._save_recovery_ledger()
+                    self.processed_slots[slot] = False  # terminally quarantined
+                    self.quarantined_slots.add(slot)
+                    self._save_recovery_ledger()
                     self.processed_slots.move_to_end(slot)
                     while len(self.processed_slots) > self.retained_slots:
                         self.processed_slots.popitem(last=False)
@@ -319,5 +321,7 @@ class ForwardSlotRecovery:
             "pending_slots": sorted(self.pending_slots),
             "queued_slots_at_shutdown": queued,
             "unresolved_slots_at_shutdown": unresolved,
-            "queue_capacity": self.queue.maxsize,\n            "quarantined_slots": sorted(self.quarantined_slots),\n            "persisted_signature_count": len(self.dispatched_signatures),
+            "queue_capacity": self.queue.maxsize,
+            "quarantined_slots": sorted(self.quarantined_slots),
+            "persisted_signature_count": len(self.dispatched_signatures),
         }
