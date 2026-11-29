@@ -1,5 +1,5 @@
 
 
-## Provenance schema for transaction recovery (research-only)
+## Canonical event schema
 
-The recovery manifest validator in `pumpbot/sniper_recovery.py` accepts recovered records only when signature, slot, provider, retrieval timestamp, event index/type and payload are present. Optional chain-time and transaction-index fields remain explicit. Normalization labels records `delayed_recovery` and hard-codes `causal_eligible=false`: recovered events may support offline audits and reconstruction but must not be replayed as if they had been available to a forward strategy at the original time. This module does not fetch transactions, interact with wallets, submit transactions, or connect to strategy lanes.
+`pumpbot/sniper_canonical.py` normalizes event envelopes, validates metadata, labels provenance, and exposes a deterministic partial ordering key. Forward observations require receive/observation time; delayed recovery and offline imports are non-causal regardless of supplied flags. Unknown transaction indices sort after known indices within a slot but the key is not proof of chain ordering or completeness. Data contract only; it does not replace transaction decoding, provider reconciliation, or strategy processing.
