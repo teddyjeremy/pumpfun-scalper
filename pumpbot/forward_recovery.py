@@ -236,107 +236,85 @@ class ForwardSlotRecovery:
             self._emit("continuity_watermark_advanced", watermark=self.watermark, produced_slots=len(recovered))
             return {"from_slot": start, "to_slot": end_slot, "recovered": recovered, "watermark": self.watermark}
 
-    async def run(self):
-        """Drain queued slots until cancelled; RPC work never blocks feed intake."""
-        while True:
-            slot = await self.queue.get()
-            self.in_flight_slot = slot
+    async def _process_slot(self, slot: int):
+        """Process one slot while the shared reconciliation lock is held."""
+        self.in_flight_slot = slot
+        try:
             try:
-                try:
-                    block = await self._fetch(slot)
-                except Exception as exc:
-                    self.stats["fetch_failures"] += 1
-                    self.stats["terminal_fetch_failures"] += 1
-                    self.unresolved_slots.add(slot)
-                    self._save_recovery_ledger()
-                    self._emit("confirmed_block_fetch_failed", slot=slot,
-                               attempts=self.max_fetch_attempts,
-                               error_type=type(exc).__name__, error=str(exc),
-                               action="slot_terminally_unresolved_no_strategy_dispatch")
-                    continue
-
-                transactions = block.get("transactions") or []
-                dispatched = 0
-                for transaction_index, transaction in enumerate(transactions):
-                    meta = transaction.get("meta") or {}
-                    if meta.get("err") is not None:
-                        self._emit("confirmed_failed_transaction_skipped",
-                                   slot=slot, transaction_index=transaction_index)
-                        continue
-                    tx = transaction.get("transaction") or {}
-                    signatures = tx.get("signatures") or []
-                    if not signatures:
-                        self._emit("confirmed_transaction_missing_signature",
-                                   slot=slot, transaction_index=transaction_index)
-                        continue
-                    signature = str(signatures[0])
-                    if signature in self.dispatched_signatures:
-                        self._emit("canonical_signature_already_dispatched", slot=slot, signature=signature)
-                        continue
-                    decoded = events_from_transaction(transaction)
-                    if not decoded:
-                        continue
-                    observation = self.observations.get(signature)
-                    received_at = (
-                        observation["received_at"] if observation
-                        else time.time()
-                    )
-                    source = (
-                        observation["source_endpoint"] if observation
-                        else "confirmed_block_recovery"
-                    )
-                    recovery = {
-                        "order_source": "helius_getBlock_confirmed",
-                        "transaction_index": transaction_index,
-                        "confirmed_at_ms": int(time.time() * 1000),
-                        "was_observed_processed": observation is not None,
-                    }
-                    try:
-                        self.dispatch(
-                            decoded, signature, slot, received_at, source, recovery
-                        )
-                    except Exception as exc:
-                        self.stats["dispatch_failures"] += 1
-                        self._emit(
-                            "canonical_event_dispatch_failed", slot=slot,
-                            signature=signature, transaction_index=transaction_index,
-                            error_type=type(exc).__name__, error=str(exc),
-                            action="slot_quarantined_no_retry_to_avoid_partial_replay",
-                        )
-                        dispatched = -1
-                        break
-                    self.dispatched_signatures.add(signature)
-                    self._save_recovery_ledger()
-                    self.stats["transactions_dispatched"] += 1
-                    self.stats["events_dispatched"] += len(decoded)
-                    dispatched += 1
-
-                if dispatched < 0:
-                    self.processed_slots[slot] = False  # terminally quarantined
-                    self.quarantined_slots.add(slot)
-                    self._save_recovery_ledger()
-                    self.processed_slots.move_to_end(slot)
-                    while len(self.processed_slots) > self.retained_slots:
-                        self.processed_slots.popitem(last=False)
-                    continue
-                self.stats["slots_recovered"] += 1
-                self._emit("confirmed_slot_dispatched", slot=slot,
-                           block_transactions=len(transactions),
-                           transactions_dispatched=dispatched)
-                self.processed_slots[slot] = True
-                self.completed_slots.add(slot)
-                self.unresolved_slots.discard(slot)
-                self._save_recovery_ledger()
-                self.processed_slots.move_to_end(slot)
-                while len(self.processed_slots) > self.retained_slots:
-                    self.processed_slots.popitem(last=False)
-            except asyncio.CancelledError:
+                block = await self._fetch(slot)
+            except Exception as exc:
+                self.stats["fetch_failures"] += 1
+                self.stats["terminal_fetch_failures"] += 1
                 self.unresolved_slots.add(slot)
                 self._save_recovery_ledger()
-                raise
+                self._emit("confirmed_block_fetch_failed", slot=slot,
+                           attempts=self.max_fetch_attempts,
+                           error_type=type(exc).__name__, error=str(exc),
+                           action="slot_terminally_unresolved_no_strategy_dispatch")
+                return
+            transactions = block.get("transactions") or []
+            dispatched = 0
+            for transaction_index, transaction in enumerate(transactions):
+                meta = transaction.get("meta") or {}
+                if meta.get("err") is not None:
+                    self._emit("confirmed_failed_transaction_skipped", slot=slot, transaction_index=transaction_index)
+                    continue
+                signatures = ((transaction.get("transaction") or {}).get("signatures") or [])
+                if not signatures:
+                    self._emit("confirmed_transaction_missing_signature", slot=slot, transaction_index=transaction_index)
+                    continue
+                signature = str(signatures[0])
+                if signature in self.dispatched_signatures:
+                    self._emit("canonical_signature_already_dispatched", slot=slot, signature=signature)
+                    continue
+                decoded = events_from_transaction(transaction)
+                if not decoded:
+                    continue
+                observation = self.observations.get(signature)
+                received_at = observation["received_at"] if observation else time.time()
+                source = observation["source_endpoint"] if observation else "confirmed_block_recovery"
+                recovery = {"order_source": "helius_getBlock_confirmed", "transaction_index": transaction_index,
+                            "confirmed_at_ms": int(time.time()*1000), "was_observed_processed": observation is not None}
+                try:
+                    self.dispatch(decoded, signature, slot, received_at, source, recovery)
+                except Exception as exc:
+                    self.stats["dispatch_failures"] += 1
+                    self._emit("canonical_event_dispatch_failed", slot=slot, signature=signature,
+                               transaction_index=transaction_index, error_type=type(exc).__name__, error=str(exc),
+                               action="slot_quarantined_no_retry_to_avoid_partial_replay")
+                    self.quarantined_slots.add(slot)
+                    self.unresolved_slots.add(slot)
+                    self._save_recovery_ledger()
+                    self.processed_slots[slot] = False
+                    return
+                self.dispatched_signatures.add(signature)
+                self._save_recovery_ledger()
+                self.stats["transactions_dispatched"] += 1
+                self.stats["events_dispatched"] += len(decoded)
+                dispatched += 1
+            self.stats["slots_recovered"] += 1
+            self._emit("confirmed_slot_dispatched", slot=slot, block_transactions=len(transactions),
+                       transactions_dispatched=dispatched)
+            self.processed_slots[slot] = True
+            self.completed_slots.add(slot)
+            self.unresolved_slots.discard(slot)
+            self._save_recovery_ledger()
+        except asyncio.CancelledError:
+            self.unresolved_slots.add(slot)
+            self._save_recovery_ledger()
+            raise
+        finally:
+            self.in_flight_slot = None
+
+    async def run(self):
+        """Drain queued slots; serialize worker and range reconciliation processing."""
+        while True:
+            slot = await self.queue.get()
+            try:
+                async with self.reconciliation_lock:
+                    await self._process_slot(slot)
             finally:
                 self.pending_slots.discard(slot)
-                self.in_flight_slot = None
                 self.queue.task_done()
 
     async def stop(self):
