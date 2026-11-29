@@ -180,3 +180,146 @@ Verified implementation: processed feed notifications wake recovery; confirmed b
 - The manual paper-observation workflow invokes `python -m pumpbot.sniper`; it is not yet proof of the four-strategy executable-value simulator acceptance criteria above.
 
 Therefore **confirmed-slot recovery is merged; one-hour four-lane paper observation remains NOT READY**. Next work is gap-safe stream ordering/backfill and end-to-end signal-to-virtual-order wiring plus durable state/artifacts. Do not repeat strategy sweeps.
+
+
+## Confirmed-slot range discovery groundwork — continuity work in progress
+
+Added `fetch_confirmed_slots(start_slot, end_slot, api_key)` to the existing `pumpbot/slot_order.py` module using Solana confirmed `getBlocks`. This enumerates produced slots within a bounded caller-specified range and excludes skipped slots; a focused mocked RPC test was added. This is groundwork only: it is not yet wired to ForwardSlotRecovery's watermark, gap detection, ordered backfill queue, or persistent recovery cursor. Coverage repair and one-hour observation remain NOT READY until that integration and failure handling are implemented and tested.
+
+
+## Watermark and range reconciliation increment — partial, validation not complete (2026-11-29)
+
+The continuity feature branch now contains an initial `ForwardSlotRecovery.reconcile_range(end_slot)` implementation using the confirmed produced-slot range helper and existing confirmed-block fetch retry path. It sequentially fetches and dispatches recovered produced slots, retains an explicit watermark, and can atomically persist the watermark to a configured JSON path. Tests were added for ordered range dispatch/watermark advancement and failure preserving the cursor.
+
+This is **not yet safe for deployment or merge**. The reconciliation method is not unified with the live notification queue worker: both paths can independently dispatch events. The range retry path does not yet implement durable transaction/event idempotency across partial dispatch, persisted quarantine of failed ranges, automatic overflow-triggered repair, or complete restart recovery. A watermark alone is insufficient to guarantee exactly-once processing. CI and test execution on the current feature head have not been verified.
+
+Next acceptance increment remains: unify notification handling and reconciliation behind one ordered coordinator; durably record unresolved/quarantined coverage; make transaction dispatch retry-safe; automatically repair overflow and missed ranges; add restart, ordering, duplicate and partial-dispatch regression tests; verify CI before merge. Do not start the one-hour observation until these gates and the separate four-lane execution/persistence gates above pass.
+
+
+## Persistent signature ledger and quarantine increment — validation pending (2026-11-29)
+
+The continuity feature branch now persists a recovery ledger (when configured) containing dispatched transaction signatures and quarantined slots. Confirmed-slot dispatch and range reconciliation consult the signature ledger to avoid redispatching already successfully delivered transaction signatures across coordinator restarts. Queue overflow and terminal confirmed-block fetch failure now mark slots quarantined and persist ledger state. A focused restart/idempotency test was added.
+
+This does **not** establish exactly-once delivery: a process crash between callback side effects and ledger persistence remains a possible duplicate window, and a signature ledger cannot roll back partially applied downstream strategy state. Automatic range repair is not yet triggered by quarantine/overflow. The live queue path still processes notification-triggered slots separately from watermark reconciliation; ordering coordination remains incomplete. Latest head has not been run through verified CI/tests.
+
+
+### CI syntax-fix incident — 2026-11-29
+
+Two consecutive CI attempts failed during test collection because literal escaped newline sequences were inadvertently committed in `pumpbot/forward_recovery.py`. The initial syntax defect in the recovery-ledger method was corrected, but the subsequent CI logs identified two remaining escaped-newline sequences in the terminal quarantine assignment and shutdown summary dictionary. Both have now been replaced with real line breaks in commit `b2a28643b0fc66cb117149b2290e29f351e06a9`. The event-driven simulation workflow succeeded on the prior commit, while Python tests and replay tests failed during collection. New CI results for the corrected head have not yet been confirmed. Do not consider the fix validated until the workflows rerun and pass.
+
+
+### Post-fix source audit — ledger integration defect identified (2026-11-29)
+
+Inspection of the current `pumpbot/forward_recovery.py` head shows that the persistent `dispatched_signatures` set is loaded and serialized, but the shown notification worker and `reconcile_range()` do not consistently consult it or populate it after successful dispatch. The restart/idempotency test therefore does not establish signature-ledger protection in the production paths. In addition, the range reconciler bypasses the notification worker's dispatch-failure quarantine/statistics path, and the range reconciliation cursor advances to `end_slot` after iterating the helper's produced-slot list without a durable per-slot coverage record. The worker and range path remain separate and can race or duplicate downstream dispatch.
+
+This is a source-level finding, not a CI failure. The latest head still has no verified new CI run available from the GitHub workflow-run lookup. The current status remains **NOT READY**. Required correction is a single authoritative serialized slot processor, with durable success/failure records and recovery replay semantics; do not rely on the existing signature ledger as an idempotency guarantee until its actual use is tested in both paths.
+
+
+### Reconciliation ledger follow-up — 2026-11-29 (validation pending)
+
+On PR #87 head `ad825fc9bffc1d4bbd73f39b930c16c7f107e522`, range reconciliation now checks persisted transaction signatures before dispatch and saves signatures after successful callbacks, records completed slots, and clears unresolved status for successfully reconciled slots. The coordinator initialization defect that discarded loaded unresolved-slot state by reinitializing the set was also corrected.
+
+The three workflows on the prior head `9172fc2ae7fef69c911e5707512fe024f0930c80` passed (Python tests, replay tests, and event-driven executable simulation). These results do **not** validate the new follow-up commit `ad825fc9bffc1d4bbd73f39b930c16c7f107e522`; new CI is pending/unavailable at this update.
+
+Remaining blockers: queue worker and range reconciliation still are not one serialized processor; range reconciliation does not yet persist/verify per-slot coverage before advancing the watermark; dispatch callback side effects can still occur before ledger persistence; unresolved slots/overflow are not automatically repaired; restart, partial-dispatch, concurrency and watermark integrity acceptance remain incomplete. **NOT READY**.
+
+
+### Shared slot-processing serialization increment — 2026-11-29 (CI pending)
+
+The PR #87 notification worker and watermark range reconciler now use the coordinator's shared asyncio reconciliation lock, preventing their normal processing paths from concurrently dispatching slot transactions. Worker slot processing was refactored into a helper under the lock; range fetch failures now persist the slot as unresolved before propagating failure.
+
+Head commits: `f23eeac08ac420f50c4dc52a9c089775ced24c55` (serialized worker) and `fe9475d0f9ac9f94500b745c736ac0ebf723e386` (persist range fetch failures). This source increment is not yet CI-verified. Review/test concerns remain, including automatic repair of unresolved/overflow slots, per-slot coverage completeness before watermark advancement, and crash atomicity around downstream dispatch versus ledger persistence. **NOT READY**.
+
+
+### Slot-result validation and bounded repair enqueue — 2026-11-29 (CI pending)
+
+PR #87 now validates range-fetcher output type, slot types, bounds and duplicates before processing, and adds a bounded `retry_unresolved(limit)` method that requeues unresolved slots into the existing worker queue. Tests were added for malformed/duplicate range output and bounded repair queueing. This does not constitute automatic repair scheduling: the method requires a caller to invoke it, and integrity coverage/watermark certification remains unresolved. CI pending for these commits. **NOT READY**.
+
+
+### Quarantine-state cleanup on repaired slot — CI pending (2026-11-29)
+
+Successful worker recovery now clears the slot's quarantine marker as well as unresolved state; a regression test exercises failed dispatch followed by bounded requeue and successful recovery. Latest PR #87 head is pending validation. **NOT READY**.
+
+
+### Persisted range coverage record — CI pending (2026-11-29)
+
+Range reconciliation now records the inclusive interval, produced slots, slots absent from the produced-slot response, completed produced slots, and a certification timestamp in the persistent recovery ledger before advancing the watermark. It blocks advancement if any produced slot is not recorded complete. A regression test checks an example range with a skipped slot and verifies the coverage record. This record describes the RPC range result; it is not an independent cryptographic proof of RPC completeness or transactional exactly-once delivery. **NOT READY** pending latest CI and broader recovery acceptance.
+
+
+### Current continuity head CI and source review — 2026-11-29
+
+At PR #87 head `b7f40c0410488e9c1689bb088ee13c901b3cf0d2`, Python tests (workflow run `46268340977`) and research replay tests (`46268340971`) have completed successfully. The event-driven executable simulation (`46268340965`) is still running; its final conclusion is not yet verified. These passing tests do not establish readiness.
+
+Additional source review of this head found continuity-state coupling defects/risks requiring acceptance tests and implementation correction:
+
+- The live worker marks slots completed in the recovery ledger, but its successful completion does not advance the durable watermark or create range coverage. The range reconciler remains a distinct path and can be invoked without accounting for queued notification slots, despite the shared processing lock.
+- `reconcile_range()` can skip a produced slot when `processed_slots` contains true in memory, but that in-memory completion map is not restored from the persistent completed-slot ledger on startup. The persisted completed set is not consistently used as authoritative slot completion.
+- A slot's completion record is written after dispatch callback side effects. If a callback partially applies multiple events and then raises, successful transaction signatures/side effects may be partial and the slot is marked unresolved; replaying the remaining block does not provide transactional rollback or a proven downstream event-level idempotency contract.
+- `retry_unresolved()` is bounded per call but is manual. No restart-safe automatic repair scheduler or retry-attempt/backoff state is yet integrated with feed intake and range reconciliation.
+- A range coverage record certifies only the RPC `getBlocks` response as received and processed, not independent provider completeness; persisted coverage and watermark writes are separate files/operations and are not demonstrated atomic across crash boundaries.
+
+These findings expand acceptance requirements: reconcile live slot completions against the authoritative durable cursor; restore completed/unresolved/quarantined slot state into the processing decision path; establish event-level downstream idempotency or an atomic downstream commit protocol; and test restart/crash at each persistence boundary, queued slots spanning range calls, late/out-of-order feed slots, and automatic repair. Status remains **NOT READY**; no paper observation is started.
+
+
+### Authoritative slot-state processor increment — PR #87, validation pending (2026-11-29)
+
+- The range reconciler now calls the same serialized slot processor used by the notification worker rather than duplicating block fetch/decode/dispatch logic. The reconciliation lock remains held through this shared processing call.
+- Durable completed slots and quarantined slots are restored into the runtime slot cache on coordinator startup; persisted completed-slot membership is checked by the enqueue path and authoritative processor to suppress duplicate completed-slot dispatch.
+- Range reconciliation now skips slots already durably completed and certifies coverage using the restored durable completion set, rather than only the bounded runtime cache.
+- Added tests for completed-slot restoration across restart, range coverage reusing a previously completed slot without dispatch, and worker/range overlap suppressing duplicate dispatch.
+
+This is a source increment, not a guarantee of atomic downstream dispatch, completeness of RPC range results, or proof of crash-safe watermark/ledger commit. CI is pending. Partial dispatch followed by process failure remains a fundamental replay/idempotency boundary requiring additional tests and design work. **NOT READY**.
+
+
+### Latest CI failure and correction — 2026-11-29
+
+The latest PR #87 head (`8e593e9ed82aece78ad803ac692bf92df3038a75`) failed Python tests and research replay tests on the same regression: the completed-slot restoration test expected the runtime `processed_slots` cache to be populated after restart, while durable `completed_slots` had been loaded but not reflected in that cache. The implementation was corrected on PR #87 in commit `6ddc62baea6d633f7bf408968088486ba10f4a4f`, restoring runtime cache entries after the cache is initialized. This correction awaits fresh CI validation. **NOT READY**.
+
+
+### Parallel paper-execution persistence review — 2026-11-29
+
+While CI/recovery validation is pending, reviewed the existing `pumpbot/live_exec_sim.py` and `tests/test_live_exec_sim.py` rather than rebuilding execution primitives. The virtual wallet already models delayed intent matching, reserve-based buy/sell fills, fees/gas, position lifecycle, expiry, and a simple JSONL append writer. Acceptance gap identified: wallet balances, pending intents, positions, and fill state are in-memory; the JSONL helper appends records but does not itself provide event-key deduplication, transactional recovery, or state restoration. This is a review finding, not a validated implementation. Simulator persistence/restart and event-idempotency tests must be added before the observation gate. No real order execution is involved.
+
+
+### Corrected authoritative slot-state CI — 2026-11-29
+
+The corrected PR #87 head `6ddc62baea6d633f7bf408968088486ba10f4a4f` has completed all three observed pull-request workflows successfully: Python tests, research replay tests, and the sniper event-driven executable simulation. This validates the CI correction at this commit, not the outstanding recovery acceptance requirements or paper-trading readiness. The PR remains open. **NOT READY**.
+
+
+### Runtime duplicate-event enforcement review — 2026-11-29
+
+Source inspection of `pumpbot/sniper_event_audit.py` and `Sniper.on_events()` identified a protection gap: the audit identifies duplicate/conflicting `(signature, event_index)` envelopes, but the Sniper callback currently records the audit result and continues into strategy handling. Audit detection alone does not enforce event idempotency. This is a source-review finding; no code change or test claim is made here. Acceptance requirements now explicitly include downstream duplicate/conflict rejection before strategy state mutation, bounded retention with restart semantics, and tests covering repeated exact events and conflicting payloads. Avoid retrying quarantined slots until downstream side effects are idempotent. **NOT READY**.
+
+
+### Duplicate-event rejection patch submitted — 2026-11-29
+
+Draft PR #89 (`feat/sniper-event-idempotency-enforcement`, commit `3cb4d359ffec1afbfafdf01988e85783866cab75`) adds a rejection branch in `Sniper.on_events()` for audit-detected repeated signature/event-index envelopes (exact duplicates or conflicting payloads), logging the rejection and skipping downstream strategy handling. Ordering warnings are not used to suppress events. CI had not yet reported runs at documentation time; implementation remains pending validation. The guard uses the existing bounded in-memory audit and therefore is not restart durable or atomic. **NOT READY**.
+
+
+### Duplicate-event rejection patch regression — 2026-11-29
+
+CI for PR #89 commit `3cb4d359ffec1afbfafdf01988e85783866cab75` failed 3 existing strategy tests (181 passed, 2 skipped). Review of failures shows the proposed suppression used the event-integrity audit's `(signature,event_index)` duplicate classification, but event index is assigned per callback and resets between callbacks. Legitimate decoded events of one transaction signature delivered separately can therefore be falsely suppressed. The suppression branch was removed in commit `061a0693375a35b854036bae6fd8c8d38000c041`. This PR no longer claims runtime duplicate rejection; fresh CI is pending. The audit must not be used as a dispatch suppression key until a stable transaction event identity/index across callback boundaries is established. **NOT READY**.
+
+
+### Main-branch recheck — 2026-11-29 (post-PR #89 correction)
+
+A fresh inspection of `main` confirms `pumpbot/forward_recovery.py` is still the earlier worker implementation; the durable confirmed-slot continuity work in PR #87 is not merged. Do not assume that branch's persistence, serialization, or range reconciliation is active in main. On the main implementation, failed dispatch sets `processed_slots[slot] = False` and prevents immediate reprocessing via its in-memory slot cache, but this is not restart durability or atomic event application. The coordinator has no durable event ledger, watermark, coverage ledger, or automatic gap-repair loop. A queue overflow only emits telemetry and does not persist a repair task. This means source delivery gaps remain possible.
+
+PR #87's CI on corrected commit `6ddc62baea6d633f7bf408968088486ba10f4a4f` is verified green (Python tests, research replay, Sniper event simulation), but it remains unmerged. Its implementation also remains insufficient for acceptance: per-signature state is not atomic with downstream callback application, partial dispatch can be replayed/duplicated or leave a slot permanently quarantined, retry scheduling is manual, and watermark/coverage writes are separate files. Keep PR #87 open for review and targeted fixes; do not merge as-is.
+
+PR #89 duplicate-suppression attempt was closed unmerged. The correction commit's Python tests passed, but no valid event-level suppression mechanism has been accepted. Event index identity needs to be stable across callback boundaries before it can serve as an idempotency key.
+
+**Current status: NOT READY for one-hour paper observation.**
+
+### Virtual wallet restart persistence increment — 2026-11-29
+
+Draft PR #90 (`feat/virtual-wallet-state-persistence`) adds schema-versioned VirtualWallet snapshot/restore and atomic local JSON replacement, with tests for restoring a pending sell/open position and completed trade accounting. This is a reusable primitive, not connected to Sniper lanes yet. CI status pending. Observation remains NOT READY; integration, multi-lane state management, event idempotency and crash-consistent event-to-wallet processing remain unverified.
+
+
+### Wallet persistence validation and snapshot hardening — 2026-11-29
+
+PR #90 (`a6bbdc478678248a9e1587e6e7ad13f99f7185bd`) passed Python tests and research replay tests. It adds schema-versioned snapshot/restore and atomic local JSON replacement for the virtual wallet, but is not connected to the four Sniper lanes or the canonical forward-feed dispatch path.
+
+PR #91 (`248b7ba552f8663fb6514078945964ed032edbac`) also passed Python tests and research replay tests. It adds restore validation for financial state, position and pending intent consistency, and malformed order/fill histories. These tests validate the current primitive but do not demonstrate transactional event-to-wallet application or recovery across process crash boundaries.
+
+Next: integrate persistence with the existing paper-only lanes using stable event identities and crash-safe replay/application semantics, and add multi-lane restart acceptance tests. Continuity PR #87 remains open and unmerged. **NOT READY** for one-hour observation.
