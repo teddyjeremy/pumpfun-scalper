@@ -212,3 +212,34 @@ def test_confirmed_slot_range_helper_excludes_skipped_slots():
         def read(self): return json.dumps({"result":[100,102,104]}).encode()
     slots=fetch_confirmed_slots(100,104,"key",opener=lambda *args,**kwargs:Response())
     assert slots == [100,102,104]
+
+def test_range_reconciliation_dispatches_produced_slots_in_order_and_advances_watermark(monkeypatch):
+    monkeypatch.setattr(forward_recovery, "events_from_transaction",
+        lambda tx: [("create", {"mint": tx["transaction"]["signatures"][0]})])
+    seen = []
+    blocks = {20: {"transactions": [_transaction("s20")]}, 22: {"transactions": [_transaction("s22")]}}
+    async def scenario():
+        c = forward_recovery.ForwardSlotRecovery("key", lambda *a: seen.append(a),
+            fetcher=lambda slot,*args,**kwargs: blocks[slot],
+            slot_range_fetcher=lambda start,end,key: [20,22], initial_watermark=19)
+        report=await c.reconcile_range(22)
+        assert report["recovered"] == [20,22]
+        assert report["watermark"] == 22
+    asyncio.run(scenario())
+    assert [x[1] for x in seen] == ["s20","s22"]
+
+
+def test_range_reconciliation_failure_does_not_advance_watermark():
+    async def scenario():
+        c=forward_recovery.ForwardSlotRecovery("key",lambda *a:None,
+            fetcher=lambda *args,**kwargs: (_ for _ in ()).throw(RuntimeError("RPC fail")),
+            slot_range_fetcher=lambda *args:[30], initial_watermark=29,
+            max_fetch_attempts=1,retry_base_seconds=0)
+        try:
+            await c.reconcile_range(30)
+        except RuntimeError:
+            pass
+        else:
+            assert False, "failure expected"
+        assert c.watermark == 29
+    asyncio.run(scenario())
