@@ -93,6 +93,87 @@ class VirtualWallet:
         self.fills.append(record); self.pending=None
         return record
 
+    def snapshot(self):
+        """Serializable complete wallet state for restart-safe paper sessions."""
+        return {
+            "schema_version": 1, "lane": self.lane, "initial": self.initial,
+            "balance": self.balance, "gas_quote": self.gas_quote,
+            "position": self.position, "orders": self.orders, "fills": self.fills,
+            "realized": self.realized, "closed": self.closed,
+            "pending": asdict(self.pending) if self.pending else None,
+        }
+
+    def save_state(self, path: str):
+        """Atomically persist wallet state to a local JSON snapshot."""
+        os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf8") as handle:
+            json.dump(self.snapshot(), handle, sort_keys=True, allow_nan=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+
+    @classmethod
+    def from_snapshot(cls, state: dict):
+        if not isinstance(state, dict) or state.get("schema_version") != 1:
+            raise ValueError("unsupported wallet snapshot schema")
+        lane = state.get("lane")
+        if not isinstance(lane, str) or not lane.strip():
+            raise ValueError("invalid lane in wallet snapshot")
+        initial, gas = state.get("initial"), state.get("gas_quote")
+        wallet = cls(lane, initial, gas)
+        balance, realized, closed = state.get("balance"), state.get("realized"), state.get("closed")
+        numeric = (balance, realized)
+        if not all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in numeric):
+            raise ValueError("invalid financial state in wallet snapshot")
+        if balance < 0 or not isinstance(closed, int) or isinstance(closed, bool) or closed < 0:
+            raise ValueError("invalid balance or closed-trade count")
+        orders, fills = state.get("orders", []), state.get("fills", [])
+        if not isinstance(orders, list) or not isinstance(fills, list):
+            raise ValueError("invalid order/fill history in wallet snapshot")
+        if any(not isinstance(x, dict) for x in orders + fills):
+            raise ValueError("order/fill records must be objects")
+        position = state.get("position")
+        if position is not None:
+            if not isinstance(position, dict) or not isinstance(position.get("mint"), str):
+                raise ValueError("invalid position snapshot")
+            for field in ("tokens", "cost", "entry_price", "entry_ms"):
+                value = position.get(field)
+                if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+                    raise ValueError("invalid position numeric field")
+            if position["tokens"] <= 0 or position["cost"] < 0 or position["entry_price"] <= 0:
+                raise ValueError("invalid position values")
+        pending = state.get("pending")
+        if pending is not None:
+            if not isinstance(pending, dict):
+                raise ValueError("invalid pending intent snapshot")
+            try:
+                intent = Intent(**pending)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("invalid pending intent snapshot") from exc
+            if (not isinstance(intent.lane, str) or not intent.lane or
+                not isinstance(intent.mint, str) or not intent.mint or
+                intent.side not in ("buy", "sell") or
+                not all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+                        for x in (intent.created_ms, intent.delay_ms, intent.amount_quote, intent.expires_ms)) or
+                intent.delay_ms < 0 or intent.expires_ms < 0 or intent.amount_quote < 0):
+                raise ValueError("invalid pending intent values")
+        wallet.balance=float(balance); wallet.realized=float(realized); wallet.closed=closed
+        wallet.position=position; wallet.orders=orders; wallet.fills=fills
+        wallet.pending=pending and intent
+        if wallet.pending and wallet.pending.lane != lane:
+            raise ValueError("pending intent lane mismatch")
+        if wallet.position and wallet.pending and wallet.pending.side == "buy":
+            raise ValueError("buy intent cannot coexist with an open position")
+        if not wallet.position and wallet.pending and wallet.pending.side == "sell":
+            raise ValueError("sell intent requires an open position")
+        return wallet
+    @classmethod
+    def load_state(cls, path: str):
+        with open(path, "r", encoding="utf8") as handle:
+            state=json.load(handle)
+        return cls.from_snapshot(state)
+
     def summary(self):
         sells=[x for x in self.fills if x["side"]=="sell"]
         wins=sum(x.get("pnl_quote",0)>0 for x in sells)
