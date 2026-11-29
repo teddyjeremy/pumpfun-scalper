@@ -91,3 +91,33 @@ def test_wallet_state_atomic_save_is_valid_json(tmp_path):
     w.save_state(str(path))
     assert json.loads(path.read_text())["schema_version"]==1
     assert not (tmp_path/"wallet.json.tmp").exists()
+
+
+def test_wallet_snapshot_rejects_malformed_position_and_pending(tmp_path):
+    import pytest
+    w=VirtualWallet("A",10)
+    base=w.snapshot()
+    base["position"]={"mint":"M","tokens":float("nan"),"cost":1,"entry_price":1,"entry_ms":0}
+    with pytest.raises(ValueError):
+        VirtualWallet.from_snapshot(base)
+    base=w.snapshot()
+    base["pending"]={"lane":"A","mint":"M","side":"buy","created_ms":1,"delay_ms":0,"amount_quote":1,"trigger":"signal","expires_ms":3,"extra":"unexpected"}
+    with pytest.raises(ValueError):
+        VirtualWallet.from_snapshot(base)
+
+
+def test_wallet_snapshot_rejects_position_pending_side_inconsistency():
+    import pytest
+    w=VirtualWallet("A",10)
+    state=w.snapshot()
+    state["pending"]={"lane":"A","mint":"M","side":"sell","created_ms":1,"delay_ms":0,"amount_quote":1,"trigger":"signal","expires_ms":3}
+    with pytest.raises(ValueError):
+        VirtualWallet.from_snapshot(state)
+
+
+def test_wallet_snapshot_rejects_invalid_history_records():
+    import pytest
+    state=VirtualWallet("A",10).snapshot()
+    state["fills"]=[42]
+    with pytest.raises(ValueError):
+        VirtualWallet.from_snapshot(state)
