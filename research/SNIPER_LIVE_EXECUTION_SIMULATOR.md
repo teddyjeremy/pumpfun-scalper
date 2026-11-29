@@ -289,3 +289,8 @@ The corrected PR #87 head `6ddc62baea6d633f7bf408968088486ba10f4a4f` has complet
 ### Runtime duplicate-event enforcement review — 2026-11-29
 
 Source inspection of `pumpbot/sniper_event_audit.py` and `Sniper.on_events()` identified a protection gap: the audit identifies duplicate/conflicting `(signature, event_index)` envelopes, but the Sniper callback currently records the audit result and continues into strategy handling. Audit detection alone does not enforce event idempotency. This is a source-review finding; no code change or test claim is made here. Acceptance requirements now explicitly include downstream duplicate/conflict rejection before strategy state mutation, bounded retention with restart semantics, and tests covering repeated exact events and conflicting payloads. Avoid retrying quarantined slots until downstream side effects are idempotent. **NOT READY**.
+
+
+### Duplicate-event rejection patch submitted — 2026-11-29
+
+Draft PR #89 (`feat/sniper-event-idempotency-enforcement`, commit `3cb4d359ffec1afbfafdf01988e85783866cab75`) adds a rejection branch in `Sniper.on_events()` for audit-detected repeated signature/event-index envelopes (exact duplicates or conflicting payloads), logging the rejection and skipping downstream strategy handling. Ordering warnings are not used to suppress events. CI had not yet reported runs at documentation time; implementation remains pending validation. The guard uses the existing bounded in-memory audit and therefore is not restart durable or atomic. **NOT READY**.
