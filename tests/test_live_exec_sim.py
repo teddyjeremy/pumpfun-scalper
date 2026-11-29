@@ -46,3 +46,48 @@ def test_jsonl_writes_actual_newline(tmp_path):
     writer=JSONL(str(path))
     writer.write({"x":1}); writer.write({"x":2})
     assert path.read_text().splitlines()==['{"x": 1}','{"x": 2}']
+
+
+def test_wallet_state_restores_open_position_and_pending_order(tmp_path):
+    path=tmp_path/"wallet.json"
+    w=VirtualWallet("A",10,gas_quote=.001)
+    assert w.submit(Intent("A","M","buy",1000,100,1))
+    buy=w.event(ev(),1100,10,"sig1")
+    w.submit(Intent("A","M","sell",1200,100,0))
+    w.save_state(str(path))
+    restored=VirtualWallet.load_state(str(path))
+    assert restored.summary()==w.summary()
+    assert restored.pending.side=="sell"
+    assert restored.position["mint"]=="M"
+    sell=restored.event(ev(q=120,t=1000),1300,11,"sig2")
+    assert sell["side"]=="sell"
+    assert restored.closed==1
+
+
+def test_wallet_state_roundtrip_after_closed_trade(tmp_path):
+    path=tmp_path/"wallet.json"
+    w=VirtualWallet("A",10,gas_quote=.001)
+    w.submit(Intent("A","M","buy",1000,100,1))
+    w.event(ev(),1100,10,"sig1")
+    w.submit(Intent("A","M","sell",1200,100,0))
+    w.event(ev(q=120,t=1000),1300,11,"sig2")
+    w.save_state(str(path))
+    restored=VirtualWallet.load_state(str(path))
+    assert restored.summary()==w.summary()
+    assert restored.position is None
+    assert restored.closed==1
+
+
+def test_wallet_snapshot_rejects_unknown_schema():
+    import pytest
+    with pytest.raises(ValueError):
+        VirtualWallet.from_snapshot({"schema_version":999})
+
+
+def test_wallet_state_atomic_save_is_valid_json(tmp_path):
+    import json
+    path=tmp_path/"wallet.json"
+    w=VirtualWallet("A",10)
+    w.save_state(str(path))
+    assert json.loads(path.read_text())["schema_version"]==1
+    assert not (tmp_path/"wallet.json.tmp").exists()
