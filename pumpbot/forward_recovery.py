@@ -46,8 +46,8 @@ class ForwardSlotRecovery:
         self.stats = {
             "notifications": 0, "slots_queued": 0, "slots_recovered": 0,
             "transactions_dispatched": 0, "events_dispatched": 0,
-            "fetch_failures": 0, "missing_slot": 0, "queue_overflow": 0,
-            "late_notifications": 0,
+            "fetch_failures": 0, "dispatch_failures": 0, "missing_slot": 0,
+            "queue_overflow": 0, "late_notifications": 0,
         }
         self.stopping = False
 
@@ -141,13 +141,26 @@ class ForwardSlotRecovery:
                         "confirmed_at_ms": int(time.time() * 1000),
                         "was_observed_processed": observation is not None,
                     }
-                    self.dispatch(
-                        decoded, signature, slot, received_at, source, recovery
-                    )
+                    try:
+                        self.dispatch(
+                            decoded, signature, slot, received_at, source, recovery
+                        )
+                    except Exception as exc:
+                        self.stats["dispatch_failures"] += 1
+                        self._emit(
+                            "canonical_event_dispatch_failed", slot=slot,
+                            signature=signature, transaction_index=transaction_index,
+                            error_type=type(exc).__name__, error=str(exc),
+                            action="slot_quarantined_no_retry_to_avoid_partial_replay",
+                        )
+                        dispatched = -1
+                        break
                     self.stats["transactions_dispatched"] += 1
                     self.stats["events_dispatched"] += len(decoded)
                     dispatched += 1
 
+                if dispatched < 0:
+                    continue
                 self.stats["slots_recovered"] += 1
                 self._emit("confirmed_slot_dispatched", slot=slot,
                            block_transactions=len(transactions),
