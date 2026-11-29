@@ -239,3 +239,8 @@ PR #87 now validates range-fetcher output type, slot types, bounds and duplicate
 ### Quarantine-state cleanup on repaired slot — CI pending (2026-11-29)
 
 Successful worker recovery now clears the slot's quarantine marker as well as unresolved state; a regression test exercises failed dispatch followed by bounded requeue and successful recovery. Latest PR #87 head is pending validation. **NOT READY**.
+
+
+### Persisted range coverage record — CI pending (2026-11-29)
+
+Range reconciliation now records the inclusive interval, produced slots, slots absent from the produced-slot response, completed produced slots, and a certification timestamp in the persistent recovery ledger before advancing the watermark. It blocks advancement if any produced slot is not recorded complete. A regression test checks an example range with a skipped slot and verifies the coverage record. This record describes the RPC range result; it is not an independent cryptographic proof of RPC completeness or transactional exactly-once delivery. **NOT READY** pending latest CI and broader recovery acceptance.
