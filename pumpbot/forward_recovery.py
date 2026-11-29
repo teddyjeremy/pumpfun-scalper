@@ -153,7 +153,18 @@ class ForwardSlotRecovery:
                     await asyncio.sleep(delay)
         raise last_error
 
-    def _save_recovery_ledger(self):\n        if not self.recovery_state_path:\n            return\n        os.makedirs(os.path.dirname(os.path.abspath(self.recovery_state_path)), exist_ok=True)\n        tmp = self.recovery_state_path + ".tmp"\n        with open(tmp, "w", encoding="utf-8") as handle:\n            json.dump({"dispatched_signatures": sorted(self.dispatched_signatures), "quarantined_slots": sorted(self.quarantined_slots), "updated_ms": int(time.time()*1000)}, handle)\n            handle.flush()\n            os.fsync(handle.fileno())\n        os.replace(tmp, self.recovery_state_path)\n\n    def _save_watermark(self):
+    def _save_recovery_ledger(self):
+        if not self.recovery_state_path:
+            return
+        os.makedirs(os.path.dirname(os.path.abspath(self.recovery_state_path)), exist_ok=True)
+        tmp = self.recovery_state_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump({"dispatched_signatures": sorted(self.dispatched_signatures), "quarantined_slots": sorted(self.quarantined_slots), "updated_ms": int(time.time()*1000)}, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, self.recovery_state_path)
+
+    def _save_watermark(self):
         if not self.continuity_state_path or self.watermark is None:
             return
         os.makedirs(os.path.dirname(os.path.abspath(self.continuity_state_path)), exist_ok=True)
