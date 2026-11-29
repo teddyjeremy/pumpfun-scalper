@@ -48,7 +48,7 @@ class VirtualWallet:
         i=self.pending
         if not i or ev.get("mint")!=i.mint: return None
         eligible=i.created_ms+i.delay_ms
-        if received_ms<eligible or received_ms>eligible+i.expires_ms: return None
+        if received_ms<eligible: return None\n        if received_ms>eligible+i.expires_ms:\n            self.pending=None\n            return {"status":"expired","reason":"order_window_elapsed"}
         # Avoid same timestamp and same-slot retrospective assumptions; this observed
         # event is a market reference, not an assertion that our tx was included.
         q=float(ev.get("quote_reserves") or ev.get("virtual_sol_reserves") or 0)
