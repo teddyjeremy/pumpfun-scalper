@@ -231,3 +231,8 @@ PR #87 (`6ddc62baea6d633f7bf408968088486ba10f4a4f`) still passes its prior Pytho
 - Corrected head CI verified: Python tests workflow passed; Research replay tests workflow passed.
 - Scope: canonical confirmed-block dispatch uses durable claim/completion ledger and quarantines ambiguous or repeated in-session claim states. The regression fixture was corrected and same-session duplicate-slot handling hardened.
 - These checks do not establish atomic state application across strategy lanes or fully persistent slot coverage/reconciliation. Paper observation remains NOT READY pending slot continuity, lane restart persistence/reconciliation, overflow and partial-failure acceptance tests, and runtime feed quality validation.
+
+
+## Produced-slot range discovery increment (2026-11-29)
+
+Added a bounded `getBlocks` confirmed-commitment helper that validates inclusive bounds, API result shape, integer slot values, duplicate entries and ordering. Focused tests exercise unordered results, duplicate rejection and invalid bounds. This is a prerequisite for gap reconciliation, not a continuity guarantee: the forward coordinator does not yet invoke range discovery automatically, persist a coverage watermark, or safely reconcile partial lane application. Paper observation remains NOT READY.

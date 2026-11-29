@@ -249,3 +249,26 @@ def test_integrated_dispatch_ledger_quarantines_restart_claim(monkeypatch, tmp_p
         assert report["ledger_quarantines"] == 1
     asyncio.run(scenario())
     assert not seen
+
+
+def test_confirmed_slot_range_helper_sorts_and_validates():
+    from pumpbot.slot_order import fetch_confirmed_slots
+    import json
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def read(self): return json.dumps({"result": [104, 100, 102]}).encode()
+    assert fetch_confirmed_slots(100, 104, "key", opener=lambda *a, **k: Response()) == [100, 102, 104]
+
+
+def test_confirmed_slot_range_helper_rejects_duplicates_and_invalid_bounds():
+    from pumpbot.slot_order import fetch_confirmed_slots
+    import json, pytest
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def read(self): return json.dumps({"result": [100, 100]}).encode()
+    with pytest.raises(RuntimeError):
+        fetch_confirmed_slots(100, 101, "key", opener=lambda *a, **k: Response())
+    with pytest.raises(ValueError):
+        fetch_confirmed_slots(True, 101, "key")
