@@ -323,3 +323,8 @@ PR #90 (`a6bbdc478678248a9e1587e6e7ad13f99f7185bd`) passed Python tests and rese
 PR #91 (`248b7ba552f8663fb6514078945964ed032edbac`) also passed Python tests and research replay tests. It adds restore validation for financial state, position and pending intent consistency, and malformed order/fill histories. These tests validate the current primitive but do not demonstrate transactional event-to-wallet application or recovery across process crash boundaries.
 
 Next: integrate persistence with the existing paper-only lanes using stable event identities and crash-safe replay/application semantics, and add multi-lane restart acceptance tests. Continuity PR #87 remains open and unmerged. **NOT READY** for one-hour observation.
+
+
+### Transaction ledger restart-quarantine correction — 2026-11-29
+
+PR #92 adds the standalone durable transaction dispatch ledger. The restart-quarantine modification introduced a syntax/logic regression because newline escapes were written literally in a source comment, resulting in CI failures (3 failed, 193 passed, 2 skipped). The source was corrected on the PR branch in commit `ac7a29ef1a5f9c58749e9e2729672e7b01627a41`; fresh CI is pending. This primitive remains unintegrated with forward recovery and lane state, and must not be considered acceptance-ready.
