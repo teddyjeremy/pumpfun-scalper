@@ -198,3 +198,12 @@ PR #87 (`feat/confirmed-slot-continuity-recovery`) is 22 commits ahead of its me
 ## Durable dispatch ledger primitive — PR #92 (2026-11-29)
 
 A draft PR (#92) introduces a durable signature/payload transaction dispatch ledger: claims are persisted before downstream work, completion is persisted after, conflicts are recorded, and capacity exhaustion is fail-closed. The tests cover persistence/restart, duplicate claim state, conflict, capacity, and malformed snapshots. Both GitHub Actions `test` checks completed successfully for PR #92 commit `628b1ad58f6f9541b17bbd68fb514d2ecb31e921`. This is intentionally **not integrated into Sniper dispatch**: a persisted claim with no completion is ambiguous after a crash and must be quarantined pending reconciliation, not blindly retried. The primitive does not provide atomic multi-lane side effects, durable slot-gap coverage, or full observation readiness.
+
+
+### PR #92 merge and follow-on continuity audit — 2026-11-29
+
+PR #92 was merged after the corrected restart-quarantine expectation passed Python tests and research replay CI. Merge commit: `a59f250150ab8e900082db920eb4fa6152cbeee1`. The dispatch ledger remains a standalone component; merging it is not evidence of lane-level dispatch integration or paper-observation readiness.
+
+PR #87 (`6ddc62baea6d633f7bf408968088486ba10f4a4f`) still passes its prior Python, research replay, and event-driven simulation checks, but its branch base predates main's recent changes and requires reconciliation. Audit of its forward recovery implementation confirms unresolved safety limitations: callback side effects and persisted signature claims are not transactional; if dispatch partially applies then raises, slot-level quarantine may not identify which downstream lane applied the event; range and watermark snapshots are separate writes; and produced-slot range enumeration alone does not establish independent RPC completeness. Therefore PR #87 is not safe to merge as-is. Require targeted fixes and acceptance tests on a branch rebased against current main.
+
+**Status remains NOT READY for one-hour paper observation.** Next integration must explicitly make event application idempotent across each lane's restart boundary, persist lane state and event application/reconciliation consistently, and test partial failures before advancing slot coverage.
