@@ -61,11 +61,15 @@ class ForwardSlotRecovery:
         self.recovery_state_path = recovery_state_path or (continuity_state_path + ".ledger.json" if continuity_state_path else None)
         self.dispatched_signatures: set[str] = set()
         self.quarantined_slots: set[int] = set()
+        self.completed_slots: set[int] = set()
+        self.unresolved_slots: set[int] = set()
         if self.recovery_state_path and os.path.exists(self.recovery_state_path):
             with open(self.recovery_state_path, "r", encoding="utf-8") as ledger_file:
                 ledger = json.load(ledger_file)
             self.dispatched_signatures.update(str(x) for x in ledger.get("dispatched_signatures", []))
             self.quarantined_slots.update(int(x) for x in ledger.get("quarantined_slots", []))
+            self.completed_slots.update(int(x) for x in ledger.get("completed_slots", []))
+            self.unresolved_slots.update(int(x) for x in ledger.get("unresolved_slots", []))
         self.api_key = api_key
         self.dispatch = dispatch
         self.telemetry = telemetry
@@ -125,6 +129,8 @@ class ForwardSlotRecovery:
             self.queue.put_nowait(slot)
         except asyncio.QueueFull:
             self.stats["queue_overflow"] += 1
+            self.unresolved_slots.add(slot)
+            self._save_recovery_ledger()
             self._emit("slot_queue_overflow", slot=slot, signature=str(signature),
                        action="not_dispatched")
             return
@@ -159,7 +165,7 @@ class ForwardSlotRecovery:
         os.makedirs(os.path.dirname(os.path.abspath(self.recovery_state_path)), exist_ok=True)
         tmp = self.recovery_state_path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump({"dispatched_signatures": sorted(self.dispatched_signatures), "quarantined_slots": sorted(self.quarantined_slots), "updated_ms": int(time.time()*1000)}, handle)
+            json.dump({"dispatched_signatures": sorted(self.dispatched_signatures), "quarantined_slots": sorted(self.quarantined_slots), "completed_slots": sorted(self.completed_slots), "unresolved_slots": sorted(self.unresolved_slots), "updated_ms": int(time.time()*1000)}, handle)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp, self.recovery_state_path)
@@ -227,6 +233,7 @@ class ForwardSlotRecovery:
                     self.stats["fetch_failures"] += 1
                     self.stats["terminal_fetch_failures"] += 1
                     self.unresolved_slots.add(slot)
+                    self._save_recovery_ledger()
                     self._emit("confirmed_block_fetch_failed", slot=slot,
                                attempts=self.max_fetch_attempts,
                                error_type=type(exc).__name__, error=str(exc),
@@ -248,6 +255,9 @@ class ForwardSlotRecovery:
                                    slot=slot, transaction_index=transaction_index)
                         continue
                     signature = str(signatures[0])
+                    if signature in self.dispatched_signatures:
+                        self._emit("canonical_signature_already_dispatched", slot=slot, signature=signature)
+                        continue
                     decoded = events_from_transaction(transaction)
                     if not decoded:
                         continue
@@ -280,6 +290,8 @@ class ForwardSlotRecovery:
                         )
                         dispatched = -1
                         break
+                    self.dispatched_signatures.add(signature)
+                    self._save_recovery_ledger()
                     self.stats["transactions_dispatched"] += 1
                     self.stats["events_dispatched"] += len(decoded)
                     dispatched += 1
@@ -297,11 +309,15 @@ class ForwardSlotRecovery:
                            block_transactions=len(transactions),
                            transactions_dispatched=dispatched)
                 self.processed_slots[slot] = True
+                self.completed_slots.add(slot)
+                self.unresolved_slots.discard(slot)
+                self._save_recovery_ledger()
                 self.processed_slots.move_to_end(slot)
                 while len(self.processed_slots) > self.retained_slots:
                     self.processed_slots.popitem(last=False)
             except asyncio.CancelledError:
                 self.unresolved_slots.add(slot)
+                self._save_recovery_ledger()
                 raise
             finally:
                 self.pending_slots.discard(slot)
