@@ -46,3 +46,8 @@ The new execution layer must not quietly use those legacy exit/fill assumptions 
 
 ## Tests
 Tests cover delay eligibility, mint matching, lifecycle, accounting output, fee boundary and expiry. CI verification is still required before this module is trusted.
+
+
+## Event integrity audit component (added; not yet wired into the feed)
+
+`pumpbot/sniper_event_audit.py` provides a standalone envelope audit for duplicate signature/event-index pairs, missing metadata, slot regression, and receive-time regression. It flags observed ordering problems without sorting or rewriting the stream. Its bounded duplicate cache can evict old keys, so it is not an archival deduplication guarantee. The component is not yet connected to `Feed` or any lane and does not create execution evidence. The current websocket feed reports signatures and slots, while decoded event indexing and consistent envelope construction still require integration.
