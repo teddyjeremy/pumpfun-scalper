@@ -446,3 +446,36 @@ def reconstruct_slot_order(
     with open(os.path.join(out_dir, "sniper_slot_order_reconstruction.md"), "w", encoding="utf-8") as handle:
         handle.write("\n".join(lines) + "\n")
     return report
+
+
+def fetch_confirmed_slots(start_slot: int, end_slot: int, api_key: str, *, opener: Callable = urllib.request.urlopen) -> list[int]:
+    """Fetch produced confirmed slots in a bounded inclusive range using getBlocks.
+
+    Range discovery alone does not independently prove complete chain coverage.
+    """
+    if (isinstance(start_slot, bool) or not isinstance(start_slot, int)
+            or isinstance(end_slot, bool) or not isinstance(end_slot, int)
+            or start_slot < 1 or end_slot < start_slot):
+        raise ValueError("invalid confirmed slot range")
+    if not api_key:
+        raise ValueError("api_key is required")
+    url = f"https://mainnet.helius-rpc.com/?api-key={api_key}"
+    payload = {"jsonrpc": "2.0", "id": start_slot, "method": "getBlocks",
+               "params": [start_slot, end_slot, {"commitment": "confirmed"}]}
+    request = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
+                                    headers={"Content-Type": "application/json"}, method="POST")
+    with opener(request, timeout=40) as response:
+        body = json.loads(response.read().decode("utf-8"))
+    if body.get("error"):
+        raise RuntimeError(f"getBlocks RPC error: {body['error']}")
+    result = body.get("result")
+    if not isinstance(result, list):
+        raise RuntimeError("getBlocks returned invalid result")
+    validated = []
+    for slot in result:
+        if isinstance(slot, bool) or not isinstance(slot, int) or not start_slot <= slot <= end_slot:
+            raise RuntimeError("getBlocks returned invalid slot data")
+        validated.append(slot)
+    if len(validated) != len(set(validated)):
+        raise RuntimeError("getBlocks returned duplicate slot data")
+    return sorted(validated)
