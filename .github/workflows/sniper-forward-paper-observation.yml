@@ -1,0 +1,35 @@
+name: Sniper forward paper execution observation
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration_minutes:
+        description: Observation duration
+        required: true
+        type: choice
+        options: ["30", "60"]
+permissions:
+  contents: read
+concurrency:
+  group: sniper-forward-paper-observation
+  cancel-in-progress: false
+jobs:
+  safety:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate required key
+        run: |
+          test -n "$HELIUS_API_KEY" || { echo "::error::Set HELIUS_API_KEY"; exit 1; }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: pytest -q
+      - name: Safety attestation
+        run: |
+          echo "This workflow currently validates the paper execution module and environment only."
+          echo "Feed-to-four-lane wiring is not yet connected; this run is NOT a market observation."
