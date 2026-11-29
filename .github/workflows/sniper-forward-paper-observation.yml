@@ -16,7 +16,7 @@ concurrency:
 jobs:
   safety:
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 90
     env:
       HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
     steps:
@@ -29,7 +29,23 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt
       - run: pytest -q
-      - name: Safety attestation
+      - name: Run confirmed-block Sniper paper observation
+        env:
+          HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
+          DURATION_MINUTES: ${{ inputs.duration_minutes }}
+          MODE: paper
+          DATA_DIR: artifacts/sniper-forward
+          SNIPER_TAIL_SECONDS: "600"
+          SNIPER_STAKE_USD: "1.00"
+          SNIPER_START_WALLET_USD: "10.00"
         run: |
-          echo "This workflow currently validates the paper execution module and environment only."
-          echo "Feed-to-four-lane wiring is not yet connected; this run is NOT a market observation."
+          export FEED_WS_URLS="wss://mainnet.helius-rpc.com/?api-key=$HELIUS_API_KEY"
+          export SNIPER_DISCOVERY_SECONDS=$((DURATION_MINUTES * 60))
+          python -m pumpbot.sniper
+      - name: Upload Sniper paper journals and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sniper-forward-paper-${{ github.run_id }}
+          path: artifacts/sniper-forward/
+          if-no-files-found: warn

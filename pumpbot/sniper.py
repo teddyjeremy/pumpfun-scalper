@@ -17,6 +17,7 @@ from .confirmation_lane import HighConvictionConfirmationLane
 from .cluster_wallet_guard import ClusterPortfolioWalletGuard
 from .latency_research import LatencyAwareWalletGuard
 from .sniper_event_audit import Envelope, EventIntegrityAudit
+from .forward_recovery import ForwardSlotRecovery
 
 DISCOVERY_SECONDS = int(os.environ.get("SNIPER_DISCOVERY_SECONDS", "3600"))
 TAIL_SECONDS = int(os.environ.get("SNIPER_TAIL_SECONDS", "600"))
@@ -149,7 +150,7 @@ class Sniper:
     def _skip(self, reason: str):
         self.stats["skips"][reason] = self.stats["skips"].get(reason, 0) + 1
 
-    def on_events(self, events, signature, slot, received_at, source_endpoint=""):
+    def on_events(self, events, signature, slot, received_at, source_endpoint="", recovery_metadata=None):
         # Audit decoded event envelopes before strategy processing; retain received order.
         received_ms = int(received_at * 1000)
         for event_index, (kind, ev) in enumerate(events):
@@ -167,6 +168,7 @@ class Sniper:
                 "mint": ev.get("mint"), "received_ms": received_ms,
                 "source_endpoint": source_endpoint or "",
                 "payload_digest": payload_digest, "payload": ev,
+                **(recovery_metadata or {}),
             })
             if audit_record["issues"]:
                 self.audit_issue_events += 1
@@ -716,9 +718,20 @@ class Sniper:
             self.j.write("sniper_feed_telemetry", record)
             if record.get("status") in ("disconnected", "connected", "duplicate_signature", "notification_without_signature"):
                 self.j.log(f"sniper feed telemetry: {record}")
-        feed = Feed(self.cfg.feed_ws_urls, self.on_events, self.j.log, on_telemetry=feed_telemetry, include_source_metadata=True)
+        api_key = os.environ.get("HELIUS_API_KEY", "")
+        if not api_key:
+            raise RuntimeError("HELIUS_API_KEY is required for confirmed-slot Sniper recovery")
+        recovery = ForwardSlotRecovery(
+            api_key, self.on_events, telemetry=feed_telemetry,
+        )
+        recovery_task = asyncio.create_task(recovery.run())
+        feed = Feed(
+            self.cfg.feed_ws_urls, recovery.enqueue, self.j.log,
+            on_telemetry=feed_telemetry, include_source_metadata=True,
+        )
         feed_task = asyncio.create_task(feed.run())
         deadline = self.started + DISCOVERY_SECONDS + TAIL_SECONDS
+        recovery_report = {}
         try:
             while time.time() < deadline:
                 await asyncio.sleep(1)
@@ -734,9 +747,14 @@ class Sniper:
         finally:
             feed_task.cancel()
             await asyncio.gather(feed_task, return_exceptions=True)
+            recovery_task.cancel()
+            await asyncio.gather(recovery_task, return_exceptions=True)
+            recovery_report = await recovery.stop()
+            self.j.write("sniper_forward_recovery_shutdown", recovery_report)
             self.j.status({
                 "strategy": "pumpfun_launch_sniper_v1", "mode": "paper", "wallet_usd": round(self.wallet, 6),
                 "stats": self.stats, "shutdown": True, "launches_tracked": len(self.launches),
+                "forward_recovery": recovery_report,
                 "open_position_at_shutdown": self.position,
                 "shadow_positions_at_shutdown": list(self.shadow_positions.values()),
                 "cluster_positions_at_shutdown": list(self.cluster_positions.values()),

@@ -132,3 +132,35 @@ This establishes a canonical, source-aware record for events actually delivered 
 - Source changes and targeted regression tests have been committed to the feature branch.
 - Full pytest and CI results must pass before merge.
 - After tests pass, inspect the generated `sniper_canonical_events`, `sniper_event_audit`, and `sniper_feed_telemetry` journals on a controlled fixture before treating this integration as validated.
+
+
+## Forward CPI recovery integration — in progress
+
+- Fixed the confirmed-block reconstruction decoder so transactions with absent or truncated `meta.logMessages` are still passed to the existing `events_from_transaction()` decoder. This preserves the existing CPI-first / log-fallback behavior from the merged CPI recovery work.
+- Added a regression test proving a CPI-only transaction is decoded by the confirmed-block row builder even when logs are absent.
+- This is the first integration fix only. The forward WebSocket callback still processes processed events immediately; confirmed-block recovery is not yet wired into the Sniper dispatcher.
+- Remaining: introduce a non-blocking slot confirmation/recovery coordinator that buffers processed notifications, fetches confirmed blocks, dispatches canonical transaction/event order once, preserves event source and observation timestamps, and quarantines unresolved slots/fetch failures. Do not feed the same signature to strategy lanes twice.
+- Acceptance requires tests for multi-transaction slot ordering, multiple events per transaction, exact duplicate suppression, conflicting payload quarantine, CPI-only and log-only recovery, failed/never-confirmed slots, and bounded buffer/shutdown behavior. Until those pass, forward recovery and one-hour paper observation remain NOT READY.
+
+
+## Confirmed-slot forward dispatcher integration — implementation added, validation pending
+
+The forward path now has a bounded asynchronous coordinator in `pumpbot/forward_recovery.py`:
+
+- Processed WebSocket notifications are wake-up hints only. Sniper no longer dispatches their decoded log events directly into strategy lanes.
+- The feed callback enqueues the notification's slot without awaiting RPC work. It also enqueues notifications whose logs decode to zero events, so a CPI-only transaction can still trigger confirmed-block recovery.
+- A worker fetches each queued slot using the existing `slot_order.fetch_confirmed_block` implementation via `asyncio.to_thread`, keeping blocking RPC calls off the feed event loop.
+- The worker decodes every confirmed transaction with the existing `events_from_transaction()` CPI-first/log-fallback decoder. It dispatches create, trade and completion events in the block's transaction order and each transaction's decoded event order. It does not use the historical trade-only `rows_from_block()` projection as the live event source.
+- Original processed receive time and source endpoint are retained when the transaction was observed. Transactions recovered without a matching processed notification are labelled `confirmed_block_recovery` and use recovery time. Canonical journal rows include confirmed-block provenance and transaction index.
+- Duplicate slot notifications are coalesced; processed-slot retention and signature observations are bounded. Queue overflow, missing slot/signature, RPC failure, dispatch failure and shutdown leftovers emit telemetry.
+- A failed dispatch quarantines the slot and is not replayed, avoiding duplicate side effects after a partially dispatched slot. An interrupted in-flight slot is listed as unresolved at shutdown.
+- The coordinator uses the configured Helius API key and confirmed `getBlock`; it does not sign or submit transactions.
+
+### Important remaining limitations before observation
+
+- This integration is not yet proven by CI on the current head. New tests cover canonical block order, CPI-only decoder handoff, failed fetch isolation, bounded queue overflow and feed wake-up when logs contain no decodable event.
+- Slot order is canonical within each confirmed block. Across slots, dispatch order follows slot notifications entering the queue; late/out-of-order slots are still detectable by the existing event audit but are not yet reconciled against a confirmed-slot watermark.
+- Queue overflow and RPC failure are explicitly reported, but automated requeue/backfill of those missed slots is not implemented. A failed slot remains a coverage gap, not a successful recovery.
+- Graceful shutdown reports queued and interrupted in-flight slots; it does not wait indefinitely for outstanding RPC requests.
+- Strategy dispatch uses the same existing `Sniper.on_events` path. This does not yet prove the four shortlisted strategies are wired into the separate generic virtual execution wallets/order lifecycle described above.
+- Updated `.github/workflows/sniper-forward-paper-observation.yml` to run `python -m pumpbot.sniper` in `MODE=paper` for the selected 30/60-minute discovery window plus the configured 10-minute tail, then upload its journals. This workflow change is not yet validated by a successful CI run or a controlled market observation; the one-hour paper run remains NOT READY.
