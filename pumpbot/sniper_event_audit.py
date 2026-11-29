@@ -22,6 +22,7 @@ class EventIntegrityAudit:
         self.last_received_ms: int|None=None
         self.counts={}
         self.records=[]
+        self.total_events=0
 
     def ingest(self, e: Envelope):
         issues=[]
@@ -47,9 +48,12 @@ class EventIntegrityAudit:
             self.last_received_ms=e.received_ms
         for issue in issues: self.counts[issue]=self.counts.get(issue,0)+1
         record={"envelope":asdict(e),"issues":issues}
+        self.total_events += 1
         self.records.append(record)
+        if len(self.records) > self.capacity:
+            self.records.pop(0)
         return record
 
     def report(self):
-        return {"events_seen":len(self.records),"issue_counts":dict(sorted(self.counts.items())),
+        return {"events_seen":self.total_events,"records_retained":len(self.records),"issue_counts":dict(sorted(self.counts.items())),
                 "records":self.records}
