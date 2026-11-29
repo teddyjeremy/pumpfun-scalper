@@ -314,3 +314,12 @@ PR #89 duplicate-suppression attempt was closed unmerged. The correction commit'
 ### Virtual wallet restart persistence increment — 2026-11-29
 
 Draft PR #90 (`feat/virtual-wallet-state-persistence`) adds schema-versioned VirtualWallet snapshot/restore and atomic local JSON replacement, with tests for restoring a pending sell/open position and completed trade accounting. This is a reusable primitive, not connected to Sniper lanes yet. CI status pending. Observation remains NOT READY; integration, multi-lane state management, event idempotency and crash-consistent event-to-wallet processing remain unverified.
+
+
+### Wallet persistence validation and snapshot hardening — 2026-11-29
+
+PR #90 (`a6bbdc478678248a9e1587e6e7ad13f99f7185bd`) passed Python tests and research replay tests. It adds schema-versioned snapshot/restore and atomic local JSON replacement for the virtual wallet, but is not connected to the four Sniper lanes or the canonical forward-feed dispatch path.
+
+PR #91 (`248b7ba552f8663fb6514078945964ed032edbac`) also passed Python tests and research replay tests. It adds restore validation for financial state, position and pending intent consistency, and malformed order/fill histories. These tests validate the current primitive but do not demonstrate transactional event-to-wallet application or recovery across process crash boundaries.
+
+Next: integrate persistence with the existing paper-only lanes using stable event identities and crash-safe replay/application semantics, and add multi-lane restart acceptance tests. Continuity PR #87 remains open and unmerged. **NOT READY** for one-hour observation.
