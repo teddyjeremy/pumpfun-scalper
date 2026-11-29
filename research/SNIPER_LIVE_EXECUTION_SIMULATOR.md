@@ -269,3 +269,8 @@ These findings expand acceptance requirements: reconcile live slot completions a
 - Added tests for completed-slot restoration across restart, range coverage reusing a previously completed slot without dispatch, and worker/range overlap suppressing duplicate dispatch.
 
 This is a source increment, not a guarantee of atomic downstream dispatch, completeness of RPC range results, or proof of crash-safe watermark/ledger commit. CI is pending. Partial dispatch followed by process failure remains a fundamental replay/idempotency boundary requiring additional tests and design work. **NOT READY**.
+
+
+### Latest CI failure and correction — 2026-11-29
+
+The latest PR #87 head (`8e593e9ed82aece78ad803ac692bf92df3038a75`) failed Python tests and research replay tests on the same regression: the completed-slot restoration test expected the runtime `processed_slots` cache to be populated after restart, while durable `completed_slots` had been loaded but not reflected in that cache. The implementation was corrected on PR #87 in commit `6ddc62baea6d633f7bf408968088486ba10f4a4f`, restoring runtime cache entries after the cache is initialized. This correction awaits fresh CI validation. **NOT READY**.
