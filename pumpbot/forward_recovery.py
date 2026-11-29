@@ -76,7 +76,6 @@ class ForwardSlotRecovery:
         self.fetcher = fetcher
         self.queue: asyncio.Queue[int] = asyncio.Queue(maxsize=max_pending_slots)
         self.pending_slots: set[int] = set()
-        self.unresolved_slots: set[int] = set()
         self.in_flight_slot: int | None = None
         self.observations: OrderedDict[str, dict] = OrderedDict()
         self.processed_slots: OrderedDict[int, bool] = OrderedDict()
@@ -205,15 +204,31 @@ class ForwardSlotRecovery:
                     if not signatures:
                         continue
                     signature = str(signatures[0])
+                    if signature in self.dispatched_signatures:
+                        self._emit("canonical_signature_already_dispatched", slot=slot, signature=signature)
+                        continue
                     events = events_from_transaction(transaction)
                     if not events:
                         continue
                     obs = self.observations.get(signature)
-                    self.dispatch(events, signature, slot, obs["received_at"] if obs else time.time(),
-                        obs["source_endpoint"] if obs else "confirmed_block_recovery",
-                        {"order_source": "helius_getBlock_confirmed_backfill", "transaction_index": index,
-                         "confirmed_at_ms": int(time.time()*1000), "was_observed_processed": obs is not None})
+                    try:
+                        self.dispatch(events, signature, slot, obs["received_at"] if obs else time.time(),
+                            obs["source_endpoint"] if obs else "confirmed_block_recovery",
+                            {"order_source": "helius_getBlock_confirmed_backfill", "transaction_index": index,
+                             "confirmed_at_ms": int(time.time()*1000), "was_observed_processed": obs is not None})
+                    except Exception as exc:
+                        self.unresolved_slots.add(slot)
+                        self._save_recovery_ledger()
+                        self._emit("canonical_event_dispatch_failed", slot=slot, signature=signature,
+                                   error_type=type(exc).__name__, error=str(exc),
+                                   action="watermark_not_advanced")
+                        raise
+                    self.dispatched_signatures.add(signature)
+                    self._save_recovery_ledger()
                 self.processed_slots[slot] = True
+                self.completed_slots.add(slot)
+                self.unresolved_slots.discard(slot)
+                self._save_recovery_ledger()
                 recovered.append(slot)
                 self._emit("continuity_slot_reconciled", slot=slot)
             self.watermark = end_slot
