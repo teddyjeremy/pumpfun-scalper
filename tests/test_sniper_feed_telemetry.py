@@ -22,3 +22,12 @@ def test_feed_telemetry_callback_receives_record():
     assert records[0]["endpoint"] == "endpoint"
     assert records[0]["status"] == "disconnected"
     assert records[0]["error_type"] == "TestError"
+
+
+def test_signature_payload_classification_distinguishes_exact_and_conflicting_duplicates():
+    f = Feed(["wss://example.invalid"], lambda *args: None)
+    first = f._payload_fingerprint(["Program data: abc"])
+    changed = f._payload_fingerprint(["Program data: xyz"])
+    assert f._classify_signature("sig1", first) == "new"
+    assert f._classify_signature("sig1", first) == "duplicate"
+    assert f._classify_signature("sig1", changed) == "conflict"
