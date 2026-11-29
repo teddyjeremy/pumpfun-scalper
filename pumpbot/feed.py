@@ -117,16 +117,20 @@ class Feed:
                             continue
                         self.signatures += 1
                         evs = events_from_logs(logs)
+                        context_slot = (res.get("context") or {}).get("slot")
                         if evs:
                             self.decoded_events += len(evs)
-                            context_slot = (res.get("context") or {}).get("slot")
-                            if self.include_source_metadata:
-                                self.on_events(evs, sig, context_slot, recv, name)
-                            else:
-                                self.on_events(evs, sig, context_slot, recv)
+                        # The confirmed-slot coordinator also needs a wake-up for
+                        # transactions whose logs contain no decodable events: CPI
+                        # payloads may still be recoverable from getBlock.
+                        if self.include_source_metadata:
+                            self.on_events(evs, sig, context_slot, recv, name)
+                        elif evs:
+                            self.on_events(evs, sig, context_slot, recv)
+                        if evs:
                             self._telemetry(name, "decoded", signature=sig, slot=context_slot, event_count=len(evs))
                         else:
-                            self._telemetry(name, "signature_no_decoded_events", signature=sig)
+                            self._telemetry(name, "signature_no_decoded_events", signature=sig, slot=context_slot)
                     # A clean websocket close is still a feed interruption; retry and account for it.
                     self.disconnects[name] = self.disconnects.get(name, 0) + 1
                     self._disconnected_at[name] = time.time()
