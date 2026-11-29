@@ -63,6 +63,7 @@ class ForwardSlotRecovery:
         self.quarantined_slots: set[int] = set()
         self.completed_slots: set[int] = set()
         self.unresolved_slots: set[int] = set()
+        self.coverage_ranges: list[dict] = []
         if self.recovery_state_path and os.path.exists(self.recovery_state_path):
             with open(self.recovery_state_path, "r", encoding="utf-8") as ledger_file:
                 ledger = json.load(ledger_file)
@@ -70,6 +71,7 @@ class ForwardSlotRecovery:
             self.quarantined_slots.update(int(x) for x in ledger.get("quarantined_slots", []))
             self.completed_slots.update(int(x) for x in ledger.get("completed_slots", []))
             self.unresolved_slots.update(int(x) for x in ledger.get("unresolved_slots", []))
+            self.coverage_ranges.extend(ledger.get("coverage_ranges", []))
         self.api_key = api_key
         self.dispatch = dispatch
         self.telemetry = telemetry
@@ -164,7 +166,7 @@ class ForwardSlotRecovery:
         os.makedirs(os.path.dirname(os.path.abspath(self.recovery_state_path)), exist_ok=True)
         tmp = self.recovery_state_path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump({"dispatched_signatures": sorted(self.dispatched_signatures), "quarantined_slots": sorted(self.quarantined_slots), "completed_slots": sorted(self.completed_slots), "unresolved_slots": sorted(self.unresolved_slots), "updated_ms": int(time.time()*1000)}, handle)
+            json.dump({"dispatched_signatures": sorted(self.dispatched_signatures), "quarantined_slots": sorted(self.quarantined_slots), "completed_slots": sorted(self.completed_slots), "unresolved_slots": sorted(self.unresolved_slots), "coverage_ranges": self.coverage_ranges[-1000:], "updated_ms": int(time.time()*1000)}, handle)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp, self.recovery_state_path)
@@ -246,6 +248,17 @@ class ForwardSlotRecovery:
                 self._save_recovery_ledger()
                 recovered.append(slot)
                 self._emit("continuity_slot_reconciled", slot=slot)
+            if any(slot not in self.completed_slots for slot in produced):
+                raise RuntimeError("coverage incomplete: watermark advancement blocked")
+            coverage = {
+                "start_slot": start, "end_slot": end_slot,
+                "produced_slots": produced,
+                "non_produced_slots": [slot for slot in range(start, end_slot + 1) if slot not in set(produced)],
+                "completed_slots": [slot for slot in produced if slot in self.completed_slots],
+                "certified_ms": int(time.time() * 1000),
+            }
+            self.coverage_ranges.append(coverage)
+            self._save_recovery_ledger()
             self.watermark = end_slot
             self._save_watermark()
             self._emit("continuity_watermark_advanced", watermark=self.watermark, produced_slots=len(recovered))
