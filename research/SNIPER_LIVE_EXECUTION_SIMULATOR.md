@@ -215,7 +215,7 @@ PR #87 (`6ddc62baea6d633f7bf408968088486ba10f4a4f`) still passes its prior Pytho
 - Sniper supplies a persistent ledger path in its data directory. Completed signatures are skipped on later encounters; conflicting, quarantined, ambiguous restart claims and capacity-exhausted ledger states fail closed and quarantine the current slot rather than dispatching those events.
 - The worker tracks signatures claimed in the current process to prevent a duplicate callback attempt after an in-process callback failure.
 - Added regression coverage for repeated signature dispatch across slots and ambiguous claims recovered from a prior process.
-- Important: this remains a fail-closed at-most-once attempt boundary, not an atomic lane transaction. A callback that partially mutates lanes before failing remains ambiguous and is quarantined; lane-level rollback/reconciliation is not provided. A completed ledger record only confirms callback return, not atomic wallet state persistence. CI and runtime observation must validate this change before use.
+- Important: this remains a fail-closed at-most-once attempt boundary, not an atomic lane transaction. A callback that partially mutates lanes before failing remains ambiguous and is quarantined; lane-level rollback/reconciliation is not provided. A completed ledger record only confirms callback return, not atomic wallet state persistence. The corrected PR #94 Python and Research replay CI workflows both passed on the final head; PR #94 was merged to main. This validates the covered test paths only, not runtime observation or atomic lane persistence.
 
 
 ### CI correction follow-up — 2026-11-29
@@ -223,3 +223,11 @@ PR #87 (`6ddc62baea6d633f7bf408968088486ba10f4a4f`) still passes its prior Pytho
 - The first PR #94 CI run exposed a regression-fixture issue: the restart-quarantine test's transaction fixture did not decode to an event, so it never exercised the ledger. The test now supplies a deterministic decoded event matching the pre-existing claim.
 - Hardened the coordinator: a repeated signature already claimed during this process now quarantines the slot instead of silently continuing and counting the slot as recovered.
 - CI rerun is pending. Do not consider PR #94 verified or merge until both Python and replay workflows pass.
+
+
+## Dispatch ledger integration validation and merged status — 2026-11-29
+
+- PR #94 merged to main (squash merge commit `e167851c97b90d8a86a5677305fec623e879d07e`).
+- Corrected head CI verified: Python tests workflow passed; Research replay tests workflow passed.
+- Scope: canonical confirmed-block dispatch uses durable claim/completion ledger and quarantines ambiguous or repeated in-session claim states. The regression fixture was corrected and same-session duplicate-slot handling hardened.
+- These checks do not establish atomic state application across strategy lanes or fully persistent slot coverage/reconciliation. Paper observation remains NOT READY pending slot continuity, lane restart persistence/reconciliation, overflow and partial-failure acceptance tests, and runtime feed quality validation.
