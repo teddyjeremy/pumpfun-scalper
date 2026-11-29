@@ -284,3 +284,8 @@ While CI/recovery validation is pending, reviewed the existing `pumpbot/live_exe
 ### Corrected authoritative slot-state CI — 2026-11-29
 
 The corrected PR #87 head `6ddc62baea6d633f7bf408968088486ba10f4a4f` has completed all three observed pull-request workflows successfully: Python tests, research replay tests, and the sniper event-driven executable simulation. This validates the CI correction at this commit, not the outstanding recovery acceptance requirements or paper-trading readiness. The PR remains open. **NOT READY**.
+
+
+### Runtime duplicate-event enforcement review — 2026-11-29
+
+Source inspection of `pumpbot/sniper_event_audit.py` and `Sniper.on_events()` identified a protection gap: the audit identifies duplicate/conflicting `(signature, event_index)` envelopes, but the Sniper callback currently records the audit result and continues into strategy handling. Audit detection alone does not enforce event idempotency. This is a source-review finding; no code change or test claim is made here. Acceptance requirements now explicitly include downstream duplicate/conflict rejection before strategy state mutation, bounded retention with restart semantics, and tests covering repeated exact events and conflicting payloads. Avoid retrying quarantined slots until downstream side effects are idempotent. **NOT READY**.
