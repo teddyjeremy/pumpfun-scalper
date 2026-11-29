@@ -180,3 +180,10 @@ Verified implementation: processed feed notifications wake recovery; confirmed b
 - The manual paper-observation workflow invokes `python -m pumpbot.sniper`; it is not yet proof of the four-strategy executable-value simulator acceptance criteria above.
 
 Therefore **confirmed-slot recovery is merged; one-hour four-lane paper observation remains NOT READY**. Next work is gap-safe stream ordering/backfill and end-to-end signal-to-virtual-order wiring plus durable state/artifacts. Do not repeat strategy sweeps.
+
+
+## RPC retry resilience — PR #85 merged
+
+PR #85 merged to main as `cb7ee21f7c6a271b172d92143f8658e394941401`. Confirmed-block fetches now use bounded retries (three attempts by default) with exponential delay, retry telemetry and explicit terminal unresolved-slot accounting when attempts are exhausted. Python tests and research replay tests passed before merge.
+
+This reduces transient RPC failure risk but does **not** close the coverage gap: terminally failed slots still require an external continuity/backfill mechanism, and queue overflow is still not automatically repaired. Cross-slot canonical ordering/watermark, durable recovery state and the multi-lane paper execution/ledger integration remain open gates. One-hour observation is not ready.
