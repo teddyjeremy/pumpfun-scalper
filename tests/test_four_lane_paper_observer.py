@@ -183,6 +183,29 @@ def test_adapter_state_snapshot_restores_pending_sets_and_portfolio_entry():
     assert "bad-wallet" in d.locked_wallets
 
 
+def test_lane_a_rolling_window_and_cooldown_survive_checkpoint():
+    from pumpbot.four_lane_adapters import make_default_adapters
+
+    adapters = make_default_adapters()
+    adapters["A"].pending["M"] = {
+        "window":[{"received_ms":100,"signature":"s","buyers":["w1"],
+                   "buy_sol":0.1,"sell_sol":0.0,"net_buy_sol":0.1,
+                   "creator_buy":False,"creator_sell":False,
+                   "first_price":1e-8,"final_price":1.1e-8}],
+        "last_trade_ms":75,
+        "buy_pending":False,
+        "last_signal":{"unique_buyers":3,"price_move":0.1},
+    }
+    observer = make_observer(adapters)
+    restored = FourLanePaperObserver.from_snapshot(observer.snapshot(), make_default_adapters())
+    state = restored.adapters["A"].pending["M"]
+    assert state["window"][0]["signature"] == "s"
+    assert state["last_trade_ms"] == 75
+    assert state["last_signal"]["unique_buyers"] == 3
+    assert restored.adapters["A"].rolling_window_ms == 1000
+    assert restored.adapters["A"].reentry_cooldown_ms == 60000
+
+
 def test_adapter_checkpoint_schema_v3_is_required_for_adapter_restore():
     from pumpbot.four_lane_adapters import make_default_adapters
     observer = make_observer(make_default_adapters())
