@@ -381,3 +381,32 @@ def test_stop_waits_for_automatic_gap_discovery_and_reports_failure(monkeypatch)
         assert any(item["status"] == "automatic_slot_gap_reconciliation_failed" for item in events)
         assert coordinator._auto_reconcile_tasks == set()
     asyncio.run(scenario())
+
+
+def test_persisted_failed_gap_barrier_blocks_later_slot_after_restart(tmp_path):
+    import json
+    from pumpbot.slot_coverage_store import SlotCoverageStore
+
+    path = tmp_path / "coverage.json"
+    store = SlotCoverageStore(str(path))
+    store.add_failed_range(11, 12)
+    store.record(13, "unresolved")
+    fetched = []
+
+    async def scenario():
+        coordinator = forward_recovery.ForwardSlotRecovery(
+            "key", lambda *args: None,
+            fetcher=lambda slot, *args, **kwargs: fetched.append(slot) or {"transactions": []},
+            coverage_path=str(path), max_pending_slots=4,
+        )
+        assert coordinator._failed_auto_reconcile_ranges == {(11, 12)}
+        worker = asyncio.create_task(coordinator.run())
+        await asyncio.sleep(0.05)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        report = await coordinator.stop()
+        assert 13 in coordinator.overflow_backlog
+        assert 13 not in fetched
+        assert report["failed_reconciliation_ranges"] == [(11, 12)]
+
+    asyncio.run(scenario())
