@@ -360,3 +360,24 @@ def test_notification_gap_triggers_bounded_confirmed_slot_enumeration(monkeypatc
         assert 11 in queued and 12 in queued
         await coordinator.stop()
     asyncio.run(scenario())
+
+
+
+def test_stop_waits_for_automatic_gap_discovery_and_reports_failure(monkeypatch):
+    from pumpbot import slot_order
+    events = []
+    def fail(start, end, key):
+        raise RuntimeError("provider unavailable")
+    monkeypatch.setattr(slot_order, "fetch_confirmed_slots", fail)
+    async def scenario():
+        coordinator = forward_recovery.ForwardSlotRecovery(
+            "key", lambda *args: None, fetcher=lambda *a, **k: {"transactions": []},
+            telemetry=events.append,
+        )
+        coordinator.enqueue([], "sig-a", 20, 1.0)
+        coordinator.enqueue([], "sig-b", 23, 2.0)
+        report = await coordinator.stop()
+        assert report["automatic_reconciliation_pending"] == []
+        assert any(item["status"] == "automatic_slot_gap_reconciliation_failed" for item in events)
+        assert coordinator._auto_reconcile_tasks == set()
+    asyncio.run(scenario())
