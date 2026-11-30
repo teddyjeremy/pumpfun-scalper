@@ -195,7 +195,8 @@ class LaneAAdapter(_BaseMultiBuyer):
         last_trade_ms = int(state.get("last_trade_ms") or 0)
         if last_trade_ms and received_ms - last_trade_ms < self.reentry_cooldown_ms:
             return None
-        if int(summary.get("t_plus") or 0) > self.rolling_max_launch_age_seconds:
+        launch_age = summary.get("t_plus")
+        if launch_age is None or int(launch_age) > self.rolling_max_launch_age_seconds:
             return None
         if len(window) < self.rolling_min_transactions:
             return None

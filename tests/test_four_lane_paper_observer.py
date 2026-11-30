@@ -288,6 +288,8 @@ def test_lane_a_rolling_flow_fails_closed_on_creator_activity_sell_pressure_and_
     assert feed(lane, {"final_price_sol":1.20e-8})[-1] is None
     lane = LaneAAdapter()
     assert feed(lane, t_plus=31)[-1] is None
+    lane = LaneAAdapter()
+    assert feed(lane, t_plus=None)[-1] is None
 
 
 def test_lane_a_rolling_window_expires_old_buyers_and_respects_reentry_cooldown():
