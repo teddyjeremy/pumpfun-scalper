@@ -370,7 +370,10 @@ class LaneDAdapter(LaneAAdapter):
             return None
 
         buyers = summary.get("buyer_count") or 0
-        if buyers < self.min_buyers:
+        if (buyers < self.min_buyers or
+            (summary.get("buy_sol") or 0.0) < self.min_buy_sol or
+            (summary.get("net_buy_sol") or 0.0) <= 0 or
+            bool(summary.get("creator_sell"))):
             if buyers >= 1 and summary.get("first_buyer_wallet"):
                 self.pending[mint] = {
                     "signal_ms": summary["received_ms"],
