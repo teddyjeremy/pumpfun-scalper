@@ -7,7 +7,7 @@ They never sign or submit real transactions.
 
 Lane definitions (research shortlist):
   A — multi-buyer cluster with one shared portfolio-level position constraint
-  B — multi-buyer cluster with independent per-mint positions
+  B — multi-buyer cluster with a single funded position and per-mint candidate state
   C — high-conviction confirmation (buyer count / volume / positive flow)
   D — multi-buyer portfolio with wallet-loss guard (locks a signal wallet after a loss)
 
@@ -163,7 +163,7 @@ class LaneAAdapter(_BaseMultiBuyer):
 
 
 class LaneBAdapter(_BaseMultiBuyer):
-    """Independent per-mint positions."""
+    """Per-mint candidate selection constrained by its single virtual wallet."""
 
     def __init__(self, **kwargs):
         super().__init__("B", **kwargs)
@@ -176,8 +176,8 @@ class LaneBAdapter(_BaseMultiBuyer):
         if exits:
             return exits
 
-        if mint in self.entries:
-            return None
+        if self.entries:
+            return None  # one funded position per lane wallet
 
         buyers = summary.get("buyer_count") or 0
         if (buyers < self.min_buyers or
