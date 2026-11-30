@@ -711,6 +711,7 @@ class Sniper:
     def timer_tick(self, now: float | None = None):
         """Apply max-hold exits even if a token receives no further transactions."""
         now = time.time() if now is None else now
+        self.four_lane_observer.timer_tick(int(now * 1000))
         self.tx_lane.timer_tick(now)
         self.v2_lane.timer_tick(now)
         self.v3_lane.timer_tick(now)
