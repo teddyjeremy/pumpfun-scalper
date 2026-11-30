@@ -62,6 +62,25 @@ jobs:
           pytest -q
           python -m compileall -q pumpbot scripts
 
+      - name: Resolve SOL/USD for quote-denominated paper wallets
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import urllib.request
+
+          url = "https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd"
+          request = urllib.request.Request(url, headers={"User-Agent": "pumpfun-paper-research/1.0"})
+          with urllib.request.urlopen(request, timeout=15) as response:
+              payload = json.load(response)
+          price = float(payload["solana"]["usd"])
+          if not 1.0 <= price <= 10000.0:
+              raise SystemExit("Invalid SOL/USD reference price: " + str(price))
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write("SNIPER_SOL_USD=" + format(price, ".8f") + chr(10))
+          print("Paper quote conversion: 1 SOL = USD " + format(price, ".4f"))
+          PY
+
       - name: Run selected three-transaction sniper on live confirmed feed in PAPER mode
         shell: bash
         run: |
