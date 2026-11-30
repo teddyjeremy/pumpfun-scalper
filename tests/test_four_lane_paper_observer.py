@@ -61,3 +61,14 @@ def test_adapter_failure_fails_closed():
     observer=make_observer(adapters)
     with pytest.raises(RuntimeError):
         observer.process_transaction({"signature":"s1","received_ms":100},ev(),"s1",1,100)
+
+
+def test_duplicate_signature_does_not_rerun_strategy_callbacks():
+    calls=[]
+    adapters=adapters_noop()
+    adapters["A"]=lambda summary: calls.append(summary["signature"])
+    observer=make_observer(adapters)
+    observer.process_transaction({"signature":"s1","received_ms":100},ev(),"s1",1,100)
+    duplicate=observer.process_transaction({"signature":"s1","received_ms":101},ev(),"s1",1,101)
+    assert duplicate["execution"]["status"]=="duplicate"
+    assert calls==["s1"]
