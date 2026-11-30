@@ -85,7 +85,6 @@ class _BaseMultiBuyer:
             reason = "time_cap"
         if reason is None:
             return []
-        self.entries.pop(mint, None)
         return [
             Intent(
                 self.lane,
@@ -262,7 +261,6 @@ class LaneCAdapter:
                 elif held >= self.max_hold_ms:
                     reason = "time_cap"
                 if reason:
-                    self.entries.pop(mint, None)
                     return [
                         Intent(
                             "C",
@@ -356,11 +354,6 @@ class LaneDAdapter(LaneAAdapter):
                 elif held >= self.max_hold_ms:
                     reason = "time_cap"
                 if reason:
-                    self.entries.pop(mint, None)
-                    if self.open_mint == mint:
-                        self.open_mint = None
-                    if reason in ("stop_loss", "time_cap") and entry.get("signal_wallet"):
-                        self.locked_wallets.add(entry["signal_wallet"])
                     return [
                         Intent(
                             "D",
