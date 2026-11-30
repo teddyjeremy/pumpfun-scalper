@@ -106,7 +106,7 @@ class SlotCoverageStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = {"schema": 2, "watermark": self.watermark,
                    "slots": {str(k): self.slots[k] for k in sorted(self.slots)},
-                   "failed_ranges": [list(item) for item in sorted(self.failed_ranges)}]
+                   "failed_ranges": [list(item) for item in sorted(self.failed_ranges)]}
         fd, temp = tempfile.mkstemp(prefix=self.path.name + ".", suffix=".tmp",
                                     dir=str(self.path.parent))
         try:
