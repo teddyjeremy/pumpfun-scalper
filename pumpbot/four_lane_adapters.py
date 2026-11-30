@@ -122,8 +122,6 @@ class LaneAAdapter(_BaseMultiBuyer):
         # Exit path first
         exits = self._maybe_exit(summary)
         if exits:
-            if self.open_mint == mint:
-                self.open_mint = None
             return exits
 
         if self.open_mint is not None:
