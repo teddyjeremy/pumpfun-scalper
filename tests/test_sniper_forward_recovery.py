@@ -381,3 +381,22 @@ def test_stop_waits_for_automatic_gap_discovery_and_reports_failure(monkeypatch)
         assert any(item["status"] == "automatic_slot_gap_reconciliation_failed" for item in events)
         assert coordinator._auto_reconcile_tasks == set()
     asyncio.run(scenario())
+
+
+
+def test_recovery_queue_prioritizes_lower_slots(monkeypatch):
+    async def scenario():
+        coordinator = forward_recovery.ForwardSlotRecovery(
+            "key", lambda *args: None, fetcher=lambda *a, **k: {"transactions": []},
+        )
+        coordinator.enqueue([], "sig-30", 30, 1.0)
+        coordinator.enqueue([], "sig-10", 10, 2.0)
+        coordinator.enqueue([], "sig-20", 20, 3.0)
+        assert coordinator.queue.get_nowait() == 10
+        coordinator.queue.task_done()
+        assert coordinator.queue.get_nowait() == 20
+        coordinator.queue.task_done()
+        assert coordinator.queue.get_nowait() == 30
+        coordinator.queue.task_done()
+        await coordinator.stop()
+    asyncio.run(scenario())
