@@ -150,6 +150,11 @@ class FourLanePaperObserver:
         for lane in self.REQUIRED_LANES:
             adapter = self.adapters[lane]
             wallet = self.coordinator.wallets[lane]
+            expired = wallet.expire_pending(now_ms)
+            if expired and expired["side"] == "buy":
+                getattr(adapter, "entries", {}).pop(expired["mint"], None)
+                if getattr(adapter, "open_mint", None) == expired["mint"]:
+                    adapter.open_mint = None
             if wallet.pending is not None or wallet.position is None:
                 continue
             mint = wallet.position.get("mint")
