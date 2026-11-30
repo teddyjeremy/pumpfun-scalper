@@ -1,3 +1,4 @@
+import pytest
 from pumpbot.config import Config
 from pumpbot.sniper import Sniper
 
@@ -27,6 +28,18 @@ def trade_event(ts, *, buy=True, price_mult=1.0, user=BUYER):
         "token_amount": 1_000_000, "virtual_sol_reserves": int(40e9 * price_mult),
         "virtual_token_reserves": 800_000_000_000_000, "fee_bps": 100,
     })
+
+
+def test_four_lane_wallet_converts_usd_stake_and_capital_to_sol(tmp_path):
+    from pumpbot import sniper as sniper_module
+
+    bot = make_sniper(tmp_path)
+    assert bot.four_lane_observer.coordinator.wallets["A"].initial == pytest.approx(
+        sniper_module.START_WALLET_USD / sniper_module.SOL_USD
+    )
+    assert bot.four_lane_observer.adapters["A"].stake == pytest.approx(
+        sniper_module.STAKE_USD / sniper_module.SOL_USD
+    )
 
 
 def test_spot_sol_uses_virtual_curve_reserves():
