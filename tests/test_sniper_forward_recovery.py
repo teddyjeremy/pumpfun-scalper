@@ -272,3 +272,40 @@ def test_confirmed_slot_range_helper_rejects_duplicates_and_invalid_bounds():
         fetch_confirmed_slots(100, 101, "key", opener=lambda *a, **k: Response())
     with pytest.raises(ValueError):
         fetch_confirmed_slots(True, 101, "key")
+
+
+def test_coverage_journal_integrated_records_dispatch_success(monkeypatch, tmp_path):
+    monkeypatch.setattr(forward_recovery, "events_from_transaction", lambda tx: [("create", {"mint": "m"})])
+    async def scenario():
+        coordinator = forward_recovery.ForwardSlotRecovery(
+            "key", lambda *args: None, fetcher=lambda *args, **kwargs: {"transactions": [_transaction("sig")]},
+            coverage_path=str(tmp_path / "coverage.json"),
+        )
+        coordinator.enqueue([], "sig", 55, 1)
+        worker = asyncio.create_task(coordinator.run())
+        await asyncio.wait_for(coordinator.queue.join(), timeout=2)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        report = await coordinator.stop()
+        assert report["coverage"]["slots"][55] == "complete"
+        assert report["coverage"]["watermark"] == 55
+    asyncio.run(scenario())
+
+
+def test_coverage_integrated_quarantines_dispatch_failure(monkeypatch, tmp_path):
+    monkeypatch.setattr(forward_recovery, "events_from_transaction", lambda tx: [("create", {"mint": "m"})])
+    async def scenario():
+        coordinator = forward_recovery.ForwardSlotRecovery(
+            "key", lambda *args: (_ for _ in ()).throw(RuntimeError("partial apply")),
+            fetcher=lambda *args, **kwargs: {"transactions": [_transaction("sig")]},
+            coverage_path=str(tmp_path / "coverage.json"),
+        )
+        coordinator.enqueue([], "sig", 56, 1)
+        worker = asyncio.create_task(coordinator.run())
+        await asyncio.wait_for(coordinator.queue.join(), timeout=2)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        report = await coordinator.stop()
+        assert report["coverage"]["slots"][56] == "quarantined"
+        assert report["coverage"]["watermark"] is None
+    asyncio.run(scenario())
