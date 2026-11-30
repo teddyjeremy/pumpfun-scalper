@@ -282,3 +282,19 @@ Shutdown now awaits outstanding automatic bounded range-discovery tasks before p
 ### Canonical envelope validation hardening
 
 The Sniper integrity audit flags wrong-type mint, payload-digest, and endpoint provenance fields. This diagnostic guard does not sanitize or transform payloads and does not make downstream strategy callbacks atomic. Validation errors remain recorded as integrity issues; observation readiness is unchanged.
+
+
+## Batched recovery safety increment — chronological barrier primitive
+
+A standalone bounded slot-order barrier was added for integration and acceptance
+work. It validates slot/range inputs, blocks release while earlier reconciliation
+ranges remain unresolved, rejects capacity overflow, and fails closed on range
+errors until explicit reconciliation resolves that barrier. Its focused tests
+exercise release ordering, failed-range blocking and validation.
+
+This primitive is not yet wired into the live worker's queue, and does not
+establish a verified coverage baseline, transactional strategy-lane persistence,
+independent provider verification, or an observation-ready state. The existing
+worker can still dispatch slots according to queue-arrival timing. The
+one-hour paper observation remains NOT READY until full worker integration and
+end-to-end acceptance tests pass.
