@@ -254,3 +254,20 @@ def test_lane_state_reconciles_only_after_virtual_order_outcomes():
     assert "M" not in adapters["D"].entries
     assert adapters["D"].open_mint is None
     assert "bad" in adapters["D"].locked_wallets
+
+
+def test_four_lane_timer_submits_one_max_hold_exit_without_new_token_summary():
+    from pumpbot.four_lane_adapters import make_default_adapters
+    adapters = make_default_adapters(stake=1.0, delay_ms=10, max_hold_ms=10)
+    observer = make_observer(adapters)
+    wallet = observer.coordinator.wallets["A"]
+    assert observer.coordinator.submit(Intent("A", "M", "buy", 100, 1, 1.0))
+    observer.process_transaction({"signature":"buy","received_ms":101}, ev(), "buy", 1, 101)
+    adapters["A"].entries["M"] = {"entry_price":1.0,"entry_ms":101,"signal_wallet":"w"}
+    adapters["A"].open_mint = "M"
+    first = observer.timer_tick(112)
+    second = observer.timer_tick(113)
+    assert len(first) == 1
+    assert first[0]["trigger"] == "time_cap_timer"
+    assert second == []
+    assert wallet.pending is not None and wallet.pending.side == "sell"
