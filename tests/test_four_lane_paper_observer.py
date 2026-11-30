@@ -123,3 +123,44 @@ def test_summary_batch_rejects_mismatched_transaction_signature():
             [{"signature": "wrong"}, {"signature": "right"}],
             ev(), "right", 1, 100
         )
+
+
+def test_default_adapters_emit_on_multi_buyer_and_isolate_lanes():
+    from pumpbot.four_lane_adapters import make_default_adapters
+    from types import SimpleNamespace
+
+    adapters = make_default_adapters(stake=1.0, delay_ms=10, min_buyers=2)
+    observer = make_observer(adapters)
+    launches = {
+        "M1": SimpleNamespace(created_at=100, creator="creator", quote_mint="SOL", symbol="M1"),
+    }
+    events_single = [
+        ("trade", {"mint": "M1", "timestamp": 101, "user": "buyer1", "is_buy": True,
+                   "sol_amount": 600000000, "token_amount": 1000000,
+                   "virtual_sol_reserves": 100000000000, "virtual_token_reserves": 1000000000}),
+    ]
+    r1 = observer.process_canonical_transaction(events_single, launches, "sig-single", 10, 1000)
+    assert r1["submitted"] == []
+    assert observer.sequence == 1
+
+    events_multi = [
+        ("trade", {"mint": "M1", "timestamp": 105, "user": "buyer1", "is_buy": True,
+                   "sol_amount": 600000000, "token_amount": 1000000,
+                   "virtual_sol_reserves": 110000000000, "virtual_token_reserves": 900000000}),
+        ("trade", {"mint": "M1", "timestamp": 105, "user": "buyer2", "is_buy": True,
+                   "sol_amount": 700000000, "token_amount": 1000000,
+                   "virtual_sol_reserves": 120000000000, "virtual_token_reserves": 800000000}),
+    ]
+    r2 = observer.process_canonical_transaction(events_multi, launches, "sig-multi", 11, 1100)
+    lanes_submitted = {s["lane"] for s in r2["submitted"]}
+    assert "A" in lanes_submitted or "B" in lanes_submitted or "D" in lanes_submitted
+    for lane in "ABCD":
+        assert observer.coordinator.wallets[lane].position is None
+
+
+def test_adapters_factory_has_exact_four_lanes():
+    from pumpbot.four_lane_adapters import make_default_adapters
+    ads = make_default_adapters()
+    assert set(ads) == {"A", "B", "C", "D"}
+    for a in ads.values():
+        assert callable(a)

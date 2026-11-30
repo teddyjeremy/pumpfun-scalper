@@ -26,5 +26,6 @@ jobs:
         run: |
           echo "VALIDATION ONLY: tests and compile checks completed."
           echo "This workflow does not start a feed or paper observation."
-          echo "The shortlisted A-D adapters are not yet connected to the canonical forward recovery dispatch."
+          echo "The shortlisted A-D adapters are implemented in pumpbot/four_lane_adapters.py and wired into Sniper.on_events via FourLanePaperObserver."
+          echo "Canonical confirmed transactions are dispatched once through isolated paper wallets."
           echo "Do not interpret CI success as an observation or trading performance evidence."
