@@ -27,6 +27,12 @@ DISCOVERY_SECONDS = int(os.environ.get("SNIPER_DISCOVERY_SECONDS", "3600"))
 TAIL_SECONDS = int(os.environ.get("SNIPER_TAIL_SECONDS", "600"))
 STAKE_USD = float(os.environ.get("SNIPER_STAKE_USD", "1.00"))
 START_WALLET_USD = float(os.environ.get("SNIPER_START_WALLET_USD", "10.00"))
+# VirtualWallet quote reserves and balances are denominated in SOL, not USD.
+SOL_USD = float(os.environ.get("SNIPER_SOL_USD", "150.0"))
+if SOL_USD <= 0:
+    raise ValueError("SNIPER_SOL_USD must be positive")
+FOUR_LANE_STAKE_SOL = STAKE_USD / SOL_USD
+FOUR_LANE_START_WALLET_SOL = START_WALLET_USD / SOL_USD
 TAKE_PROFIT = float(os.environ.get("SNIPER_TAKE_PROFIT", "0.20"))
 STOP_LOSS = float(os.environ.get("SNIPER_STOP_LOSS", "0.12"))
 MAX_HOLD_SECONDS = int(os.environ.get("SNIPER_MAX_HOLD_SECONDS", "30"))
@@ -77,14 +83,14 @@ class Sniper:
         # Isolated four-lane paper execution path (causal Intents + virtual wallets).
         # Runs in parallel with legacy research lanes; never signs or submits.
         four_adapters = make_default_adapters(
-            stake=STAKE_USD,
+            stake=FOUR_LANE_STAKE_SOL,
             delay_ms=max(1, int(ENTRY_CONFIRM_SECONDS * 1000 / 10)),
             take_profit=TAKE_PROFIT,
             stop_loss=STOP_LOSS,
             max_hold_ms=MAX_HOLD_SECONDS * 1000,
             min_buyers=2,
         )
-        four_wallets = {lane: VirtualWallet(lane, START_WALLET_USD) for lane in "ABCD"}
+        four_wallets = {lane: VirtualWallet(lane, FOUR_LANE_START_WALLET_SOL) for lane in "ABCD"}
         self.four_lane_observer = FourLanePaperObserver(four_adapters, four_wallets)
         self.audit_issue_events = 0
         self.launches: dict[str, Launch] = {}
