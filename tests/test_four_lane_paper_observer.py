@@ -260,7 +260,7 @@ def test_lane_a_rolling_flow_fails_closed_on_creator_activity_sell_pressure_and_
     lane = LaneAAdapter()
     assert feed(lane, {"creator_sell":True})[-1] is None
     lane = LaneAAdapter()
-    assert feed(lane, {"sell_sol":0.02,"net_buy_sol":0.02})[-1] is None
+    assert feed(lane, {"sell_sol":0.04,"net_buy_sol":0.0})[-1] is None
     lane = LaneAAdapter()
     assert feed(lane, {"final_price_sol":1.20e-8})[-1] is None
     lane = LaneAAdapter()
@@ -279,12 +279,32 @@ def test_lane_a_rolling_window_expires_old_buyers_and_respects_reentry_cooldown(
     assert lane(row("old",1000,"w1")) is None
     assert lane(row("new1",2200,"w2")) is None
     assert lane(row("new2",2300,"w3")) is None
-    assert lane.pending["M"]["last_signal"] if "last_signal" in lane.pending["M"] else True
+    assert len(lane.pending["M"]["window"]) == 2
+    assert lane.pending["M"].get("buy_pending") is not True
     lane = LaneAAdapter()
     lane.pending["M"] = {"window":[],"last_trade_ms":1000,"buy_pending":False}
     assert lane(row("s1",2000,"w1")) is None
     assert lane(row("s2",2200,"w2")) is None
     assert lane(row("s3",2300,"w3")) is None
+
+
+def test_lane_a_rolling_cooldown_is_recorded_only_after_confirmed_sell_fill():
+    from pumpbot.four_lane_adapters import LaneAAdapter
+
+    adapters = {lane: (LaneAAdapter(stake=1.0, delay_ms=1) if lane == "A" else (lambda _: None))
+                for lane in "ABCD"}
+    observer = make_observer(adapters)
+    adapter = adapters["A"]
+    adapter.pending["M"] = {"window": [], "last_trade_ms": 0, "buy_pending": True}
+    assert observer.coordinator.submit(Intent("A","M","buy",100,1,1.0))
+    observer.process_transaction({"signature":"buy-fill","received_ms":102}, ev(), "buy-fill", 1, 102)
+    assert adapter.pending["M"]["buy_pending"] is False
+    adapter.open_mint = "M"
+    adapter.entries["M"] = {"entry_price":1.0,"entry_ms":102,"signal_wallet":"w"}
+    assert observer.coordinator.submit(Intent("A","M","sell",103,1,0.0))
+    observer.process_transaction({"signature":"sell-fill","received_ms":105}, ev(), "sell-fill", 2, 105)
+    assert adapter.open_mint is None
+    assert adapter.pending["M"]["last_trade_ms"] == 105
 
 
 def test_lane_c_missing_intra_transaction_move_fails_closed():
