@@ -308,3 +308,16 @@ Forward recovery now waits for notification-triggered bounded gap discovery befo
 ## Persistent failed-discovery barriers
 
 When a coverage journal path is configured, failed automatic slot-range discovery barriers are persisted in that journal and restored at coordinator startup. Successful reconciliation of the exact failed range clears its barrier. The journal remains a research recovery record: it is not an independent provider proof, does not imply every integer slot in a range was produced, and cannot make strategy callbacks transactional. Without a configured coverage journal, barrier persistence is not enabled. Restart acceptance must verify later-slot blocking and supervised reconciliation.
+
+
+
+## Supervised paper-observation acceptance gates
+
+The following acceptance checks are added to the reliability gate before paper-observation results are treated as trustworthy:
+
+- A failed automatic gap-discovery range is journaled with the coverage store and restored fail-closed after coordinator restart.
+- Later slots blocked by a failed range are recorded unresolved and remain deferred until range reconciliation succeeds.
+- Ambiguous callback failures quarantine the slot; a dispatch-ledger claim left incomplete is quarantined when the ledger is reopened, not replayed automatically.
+- Acceptance CI must exercise these behaviors along with chronological recovery and replay tests.
+
+These checks are conservative by design. They do not make strategy callbacks atomic or guarantee provider completeness. Quarantined state requires explicit operator investigation/resolution. Do not use the paper simulator as evidence of live execution reliability or authorize live signing/submission. Begin supervised paper observation only after CI passes and an operator reviews unresolved/quarantined counts, lane accounting, persistence paths, and provider health.
