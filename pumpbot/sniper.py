@@ -245,11 +245,7 @@ class Sniper:
                 })
                 if c.quote_mint != SOL or not price:
                     continue
-                self._shadow_process(c, ev, signature, price, t)
-                self._cluster_process(c, ev, signature, price, t)
-                self._cluster_portfolio_process(c, ev, signature, price, t)
-                self.cluster_wallet_guard.process(c, ev, signature, price, t)
-                self._trade_launch(c, ev, signature, price, t)
+                pass  # The selected strategy is evaluated from canonical transaction summaries only.
             elif kind == "complete":
                 c = self.launches.get(ev["mint"])
                 if c:
@@ -267,33 +263,8 @@ class Sniper:
             tx_summary["observed_at_epoch"] = round(received_at, 6)
             tx_summary["feed_latency_seconds"] = round(received_at - tx_summary["timestamp"], 6)
             self.j.write("sniper_transactions", tx_summary)
-            self.tx_lane.process(tx_summary)
-            self.v2_lane.process(tx_summary)
-            self.v3_lane.process(tx_summary)
-            for lane in self.latency_lanes:
-                lane.process(tx_summary)
-        # Four isolated paper lanes: one canonical dispatch, multi-mint summaries, fail-closed.
-        try:
-            four_result = self.four_lane_observer.process_canonical_transaction(
-                events, self.launches, signature, slot or 0, received_ms
-            )
-            if four_result.get("submitted") or four_result.get("execution", {}).get("status") == "applied":
-                self.j.write("sniper_four_lane_dispatch", {
-                    "signature": signature, "slot": slot, "received_ms": received_ms,
-                    "sequence": four_result.get("sequence"),
-                    "summaries_processed": four_result.get("summaries_processed"),
-                    "submitted": four_result.get("submitted"),
-                    "rejected": four_result.get("rejected"),
-                    "execution_status": four_result.get("execution", {}).get("status"),
-                })
-        except (RuntimeError, ValueError) as exc:
-            self.j.write("sniper_four_lane_quarantine", {
-                "signature": signature, "slot": slot, "error": str(exc),
-                "poisoned": getattr(self.four_lane_observer, "poisoned", False),
-                "poison_reason": getattr(self.four_lane_observer, "poison_reason", None),
-            })
-            if getattr(self.four_lane_observer, "poisoned", False):
-                self.j.log(f"four-lane observer quarantined: {exc}")
+            self.v2_lane.process(tx_summary)  # selected signal-confirmation-execution strategy only.
+        # Do not dispatch parallel A-D strategies during this selected-strategy observation.
         self._persist_state()
 
 
