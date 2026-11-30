@@ -81,7 +81,7 @@ class ForwardPaperExecutionCoordinator:
         wallets={lane:VirtualWallet.from_snapshot(saved) for lane,saved in state["wallets"].items()}
         obj=cls(wallets,signature_capacity=signature_capacity)
         for item in state["signatures"]:
-            if not isinstance(item,list) or len(item)!=2 or not isinstance(item[0],str) or not isinstance(item[1],str):
+            if not isinstance(item,(list,tuple)) or len(item)!=2 or not isinstance(item[0],str) or not isinstance(item[1],str):
                 raise ValueError("invalid coordinator signature cache")
             obj.signatures[item[0]]=item[1]
         if len(obj.signatures)>signature_capacity:
