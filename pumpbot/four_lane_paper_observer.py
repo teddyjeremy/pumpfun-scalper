@@ -80,7 +80,7 @@ class FourLanePaperObserver:
                 except Exception as exc:
                     self.poisoned = True
                     self.poison_reason = f"lane {lane}: {type(exc).__name__}"
-                    raise RuntimeError(f"adapter {lane} contract violation; observer quarantined") from exc
+                    raise exc
                 if not self.coordinator.submit(intent):
                     rejected.append({"lane": lane, "mint": intent.mint, "side": intent.side})
                 else:
@@ -101,6 +101,7 @@ class FourLanePaperObserver:
         if not isinstance(state, dict) or state.get("schema_version") not in (1, cls.SCHEMA_VERSION):
             raise ValueError("invalid observer snapshot")
         if set(state) != (expected_v1 if state["schema_version"] == 1 else expected_v2):
+            raise ValueError("invalid observer snapshot fields")
         coordinator = ForwardPaperExecutionCoordinator.from_snapshot(state["coordinator"])
         obj = cls(adapters, coordinator.wallets)
         for name in ("sequence", "last_slot", "last_received_ms"):
