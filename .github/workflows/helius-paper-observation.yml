@@ -30,7 +30,7 @@ jobs:
       HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
       FEED_WS_URLS: wss://mainnet.helius-rpc.com/?api-key=${{ secrets.HELIUS_API_KEY }}
       RPC_HTTP_URL: https://mainnet.helius-rpc.com/?api-key=${{ secrets.HELIUS_API_KEY }}
-      SNIPER_DISCOVERY_SECONDS: ${{ inputs.duration_minutes }} * 60
+      SNIPER_DISCOVERY_SECONDS: ${{ inputs.duration_minutes == '60' && '3600' || '1800' }}
       SNIPER_TAIL_SECONDS: "600"
       SNIPER_STAKE_USD: "1.00"
       SNIPER_START_WALLET_USD: "10.00"
@@ -65,7 +65,7 @@ jobs:
       - name: Run selected three-transaction sniper on live confirmed feed in PAPER mode
         shell: bash
         run: |
-          discovery_seconds=$((${{ inputs.duration_minutes }} * 60))
+          discovery_seconds="$SNIPER_DISCOVERY_SECONDS"
           total_seconds=$((discovery_seconds + 600))
           timeout_seconds=$((total_seconds + 120))
           export SNIPER_DISCOVERY_SECONDS="$discovery_seconds"
@@ -81,7 +81,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: four-lane-sniper-paper-observation-${{ github.run_number }}
+          name: sniper-paper-observation-${{ github.run_number }}
           path: |
             data/
             report/
