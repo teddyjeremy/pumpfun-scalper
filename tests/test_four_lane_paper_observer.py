@@ -218,3 +218,39 @@ def test_lane_c_missing_intra_transaction_move_fails_closed():
     assert lane(signal) is None
     assert lane(confirm_missing_move) is None
     assert "M" in lane.pending
+
+
+def test_lane_state_reconciles_only_after_virtual_order_outcomes():
+    class StatefulAdapter:
+        def __init__(self, lane):
+            self.lane = lane
+            self.entries = {"M": {"entry_price": 1.0, "entry_ms": 100, "signal_wallet": "bad"}}
+            self.open_mint = "M"
+            self.locked_wallets = set()
+        def __call__(self, summary):
+            return None
+
+    adapters = {lane: (StatefulAdapter(lane) if lane == "D" else (lambda _: None))
+                for lane in "ABCD"}
+    observer = make_observer(adapters)
+    wallet = observer.coordinator.wallets["D"]
+    assert observer.coordinator.submit(Intent("D", "M", "buy", 100, 1, 1.0, expires_ms=1))
+    expired = observer.process_transaction(
+        {"signature":"expired","received_ms":103}, ev(), "expired", 1, 103
+    )
+    assert expired["execution"]["outcomes"][0]["status"] == "expired"
+    assert "M" not in adapters["D"].entries
+    assert adapters["D"].open_mint is None
+
+    # A fresh D position is only cleared and wallet-locked after its sell fills.
+    assert observer.coordinator.submit(Intent("D", "M", "buy", 104, 1, 1.0))
+    observer.process_transaction({"signature":"buy-fill","received_ms":105}, ev(), "buy-fill", 2, 105)
+    adapters["D"].entries["M"] = {"entry_price":1.0,"entry_ms":105,"signal_wallet":"bad"}
+    adapters["D"].open_mint = "M"
+    assert wallet.position is not None
+    assert observer.coordinator.submit(Intent("D", "M", "sell", 106, 1, 0.0))
+    sold = observer.process_transaction({"signature":"sell-fill","received_ms":107}, ev(), "sell-fill", 3, 107)
+    assert sold["execution"]["outcomes"][0]["status"] == "filled"
+    assert "M" not in adapters["D"].entries
+    assert adapters["D"].open_mint is None
+    assert "bad" in adapters["D"].locked_wallets
