@@ -321,14 +321,10 @@ class ForwardSlotRecovery:
             result = await self.reconcile_range(start_slot, end_slot, max_range=self.auto_reconcile_max_range)
             self._emit("automatic_slot_gap_reconciliation", **result)
         except Exception as exc:
-            # Persist unresolved range slots for fail-closed retry/manual recovery.
-            for slot in range(start_slot, end_slot + 1):
-                self.overflow_backlog.add(slot)
-                if self.coverage and self.coverage.slots.get(slot) != "complete":
-                    self.coverage.record(slot, "unresolved")
+            # Failed range discovery cannot establish which slots were produced.
             self._emit("automatic_slot_gap_reconciliation_failed", start_slot=start_slot,
                        end_slot=end_slot, error_type=type(exc).__name__, error=str(exc),
-                       action="persist_unresolved_for_restart_recovery")
+                       action="requires_supervised_range_retry")
         finally:
             self._auto_reconcile_ranges.discard((start_slot, end_slot))
 
