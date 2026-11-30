@@ -39,6 +39,9 @@ class ForwardPaperExecutionCoordinator:
         if isinstance(received_ms,bool) or not isinstance(received_ms,int) or received_ms<0:
             raise ValueError("received_ms must be a nonnegative integer")
         payload=list(events)
+        if any(not isinstance(item,(list,tuple)) or len(item)!=2 or
+               not isinstance(item[0],str) or not isinstance(item[1],dict) for item in payload):
+            raise ValueError("decoded events must be (kind, object) pairs")
         digest=self._digest(payload)
         prior=self.signatures.get(signature)
         if prior is not None:
@@ -49,8 +52,6 @@ class ForwardPaperExecutionCoordinator:
             return {"status":"duplicate","signature":signature,"slot":slot}
         outcomes=[]
         for kind,event in payload:
-            if not isinstance(kind,str) or not isinstance(event,dict):
-                raise ValueError("decoded events must be (kind, object) pairs")
             for lane,wallet in self.wallets.items():
                 result=wallet.event(event,received_ms,slot,signature)
                 if result is not None:
