@@ -131,4 +131,4 @@ class SlotCoverageStore:
     def snapshot(self):
         return {"watermark": self.watermark, "slots": dict(self.slots),
                 "unresolved_slots": self.unresolved(),
-                "failed_ranges": [list(item) for item in sorted(self.failed_ranges)}
+                "failed_ranges": [list(item) for item in sorted(self.failed_ranges)]}
