@@ -46,6 +46,10 @@ class FourLanePaperObserver:
             raise ValueError("observer refuses nonchronological input")
         # First resolve any orders that were already pending before this event.
         result = self.coordinator.process_transaction(events, signature, slot, received_ms)
+        # Duplicate/conflicting signatures must never rerun strategy callbacks.
+        if result.get("status") != "applied":
+            return {"execution": result, "sequence": self.sequence,
+                    "submitted": [], "rejected": []}
         self.sequence += 1
         self.last_slot, self.last_received_ms = slot, received_ms
         submitted, rejected = [], []
