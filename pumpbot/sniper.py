@@ -46,6 +46,9 @@ V2_CONFIRMATION_MIN_BUY_SOL = float(os.environ.get("SNIPER_V2_CONFIRMATION_MIN_B
 V2_CONFIRMATION_MIN_INTRA_MOVE = float(os.environ.get("SNIPER_V2_CONFIRMATION_MIN_INTRA_MOVE", "0.05"))
 V3_TAKE_PROFIT = float(os.environ.get("SNIPER_V3_TAKE_PROFIT", "0.25"))
 V3_MAX_ENTRY_AGE_SECONDS = int(os.environ.get("SNIPER_V3_MAX_ENTRY_AGE_SECONDS", "10"))
+MAX_FEED_AGE_SECONDS = float(os.environ.get("SNIPER_MAX_FEED_AGE_SECONDS", "3.0"))
+if MAX_FEED_AGE_SECONDS <= 0:
+    raise ValueError("SNIPER_MAX_FEED_AGE_SECONDS must be positive")
 
 
 @dataclass
@@ -93,6 +96,7 @@ class Sniper:
         four_wallets = {lane: VirtualWallet(lane, FOUR_LANE_START_WALLET_SOL) for lane in "ABCD"}
         self.four_lane_observer = FourLanePaperObserver(four_adapters, four_wallets)
         self.audit_issue_events = 0
+        self.stale_transaction_skips = 0
         self.launches: dict[str, Launch] = {}
         self.wallet = START_WALLET_USD
         self.open_mint: str | None = None
@@ -261,35 +265,71 @@ class Sniper:
                         "signature": signature, "slot": slot or 0,
                     })
 
+        # Recovered confirmed blocks can arrive long after their on-chain timestamps.
+        # Keep them in the research tape, but never let stale history create paper fills.
+        trade_events = [ev for kind, ev in events if kind == "trade"]
+        event_timestamps = [int(ev.get("timestamp") or 0) for ev in trade_events]
+        feed_age_seconds = None
+        feed_is_fresh = True
+        if trade_events:
+            if not event_timestamps or any(ts <= 0 for ts in event_timestamps):
+                feed_is_fresh = False
+            elif min(event_timestamps) >= 1_000_000_000:
+                feed_age_seconds = received_at - min(event_timestamps)
+                feed_is_fresh = -2.0 <= feed_age_seconds <= MAX_FEED_AGE_SECONDS
+        if not feed_is_fresh:
+            self.stale_transaction_skips += 1
+            self.j.write("sniper_stale_transactions", {
+                "signature": str(signature or ""), "slot": int(slot or 0),
+                "received_at_epoch": round(received_at, 6),
+                "oldest_event_timestamp": min(event_timestamps) if event_timestamps else None,
+                "feed_age_seconds": round(feed_age_seconds, 6) if feed_age_seconds is not None else None,
+                "max_allowed_age_seconds": MAX_FEED_AGE_SECONDS,
+                "decision": "record_only_skip_strategy_dispatch",
+            })
+
         # Feed callbacks contain all decoded events for one Solana signature.
         # Aggregate after legacy lanes, then run the isolated transaction-complete lane.
         self.transaction_sequence += 1
-        for tx_summary in build_transaction_summaries(events, self.launches, signature, slot):
+        summaries = build_transaction_summaries(events, self.launches, signature, slot)
+        for tx_summary in summaries:
             tx_summary["observation_sequence"] = self.transaction_sequence
             tx_summary["observed_at_epoch"] = round(received_at, 6)
             tx_summary["feed_latency_seconds"] = round(received_at - tx_summary["timestamp"], 6)
             self.j.write("sniper_transactions", tx_summary)
-            self.v2_lane.process(tx_summary)  # selected signal-confirmation-execution strategy only.
+            if feed_is_fresh:
+                self.v2_lane.process(tx_summary)  # selected signal-confirmation-execution strategy only.
         # Dispatch the same canonical confirmed transaction to all four isolated
-        # paper lanes. Keep the original feed receive time in the journal, but
-        # provide a strictly monotonic processing clock to the observer: callback
-        # arrival timestamps can regress by a few milliseconds during recovery.
-        dispatch_received_ms = max(received_ms, self.four_lane_observer.last_received_ms + 1)
-        dispatch_slot = max(int(slot or 0), self.four_lane_observer.last_slot)
-        if dispatch_slot <= 0:
-            raise ValueError("four-lane paper dispatch requires a confirmed positive slot")
-        four_lane_result = self.four_lane_observer.process_canonical_transaction(
-            events, self.launches, str(signature or ""), dispatch_slot, dispatch_received_ms
-        )
+        # paper lanes only when its source data is fresh enough to be actionable.
+        if feed_is_fresh:
+            dispatch_received_ms = max(received_ms, self.four_lane_observer.last_received_ms + 1)
+            dispatch_slot = max(int(slot or 0), self.four_lane_observer.last_slot)
+            if dispatch_slot <= 0:
+                raise ValueError("four-lane paper dispatch requires a confirmed positive slot")
+            four_lane_result = self.four_lane_observer.process_canonical_transaction(
+                events, self.launches, str(signature or ""), dispatch_slot, dispatch_received_ms
+            )
+            dispatch_sequence = four_lane_result["sequence"]
+            dispatch_summaries = four_lane_result["summaries_processed"]
+            dispatch_submitted = four_lane_result["submitted"]
+            dispatch_rejected = four_lane_result["rejected"]
+            dispatch_status = four_lane_result["execution"].get("status")
+        else:
+            dispatch_sequence = self.four_lane_observer.sequence
+            dispatch_summaries = 0
+            dispatch_submitted = []
+            dispatch_rejected = []
+            dispatch_status = "skipped_stale_feed"
         self.j.write("sniper_four_lane_dispatch", {
             "signature": str(signature or ""), "source_slot": int(slot or 0),
             "dispatch_slot": dispatch_slot, "source_received_ms": received_ms,
             "dispatch_received_ms": dispatch_received_ms,
-            "observer_sequence": four_lane_result["sequence"],
-            "summaries_processed": four_lane_result["summaries_processed"],
-            "submitted": four_lane_result["submitted"],
-            "rejected": four_lane_result["rejected"],
-            "execution_status": four_lane_result["execution"].get("status"),
+            "observer_sequence": dispatch_sequence,
+            "summaries_processed": dispatch_summaries,
+            "submitted": dispatch_submitted,
+            "rejected": dispatch_rejected,
+            "execution_status": dispatch_status,
+            "feed_age_seconds": round(feed_age_seconds, 6) if feed_age_seconds is not None else None,
             "applied_transactions": self.four_lane_observer.coordinator.applied_transactions,
         })
         self._persist_state()
@@ -867,6 +907,8 @@ class Sniper:
                     lane.prefix: len(lane.locked_wallets) for lane in self.latency_lanes
                 },
                 "four_lane_observer_at_shutdown": {
+                    "max_feed_age_seconds": MAX_FEED_AGE_SECONDS,
+                    "stale_transaction_skips": self.stale_transaction_skips,
                     "sequence": self.four_lane_observer.sequence,
                     "last_slot": self.four_lane_observer.last_slot,
                     "last_received_ms": self.four_lane_observer.last_received_ms,
