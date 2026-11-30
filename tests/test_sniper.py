@@ -1,3 +1,4 @@
+import pytest
 from pumpbot.config import Config
 from pumpbot.sniper import Sniper
 
@@ -27,6 +28,42 @@ def trade_event(ts, *, buy=True, price_mult=1.0, user=BUYER):
         "token_amount": 1_000_000, "virtual_sol_reserves": int(40e9 * price_mult),
         "virtual_token_reserves": 800_000_000_000_000, "fee_bps": 100,
     })
+
+
+def test_stale_recovered_transaction_is_recorded_but_never_dispatched(tmp_path):
+    bot = make_sniper(tmp_path)
+    now = int(bot.started)
+    create = dict(create_event()[1], timestamp=now)
+    bot.on_events([("create", create)], "fresh-create", 1, bot.started)
+    applied_before = bot.four_lane_observer.coordinator.applied_transactions
+
+    stale = [
+        dict(trade_event(now + 1, user=BUYER)[1], sol_amount=300_000_000),
+        dict(trade_event(now + 1, user=BUYER2)[1], sol_amount=300_000_000),
+    ]
+    bot.on_events([("trade", event) for event in stale], "stale-signal", 2, bot.started + 10)
+
+    assert bot.v2_lane.pending == {}
+    assert bot.v2_lane.position is None
+    assert bot.four_lane_observer.coordinator.applied_transactions == applied_before
+    assert bot.stale_transaction_skips == 1
+    stale_rows = bot.j.read_kind("sniper_stale_transactions")
+    assert len(stale_rows) == 1
+    assert stale_rows[0]["decision"] == "record_only_skip_strategy_dispatch"
+    dispatch = bot.j.read_kind("sniper_four_lane_dispatch")[-1]
+    assert dispatch["execution_status"] == "skipped_stale_feed"
+
+
+def test_four_lane_wallet_converts_usd_stake_and_capital_to_sol(tmp_path):
+    from pumpbot import sniper as sniper_module
+
+    bot = make_sniper(tmp_path)
+    assert bot.four_lane_observer.coordinator.wallets["A"].initial == pytest.approx(
+        sniper_module.START_WALLET_USD / sniper_module.SOL_USD
+    )
+    assert bot.four_lane_observer.adapters["A"].stake == pytest.approx(
+        sniper_module.STAKE_USD / sniper_module.SOL_USD
+    )
 
 
 def test_spot_sol_uses_virtual_curve_reserves():
