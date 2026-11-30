@@ -1,0 +1,30 @@
+name: Four-lane observer CI
+
+on:
+  push:
+    branches:
+      - fix/four-lane-fail-closed
+  pull_request:
+    paths:
+      - pumpbot/**
+      - tests/**
+      - .github/workflows/four-lane-ci.yml
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install requirements
+        run: python -m pip install -r requirements.txt
+      - name: Compile Python sources
+        run: python -m compileall -q pumpbot scripts
+      - name: Run tests
+        run: pytest -q
