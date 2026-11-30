@@ -109,54 +109,156 @@ class _BaseMultiBuyer:
 
 
 class LaneAAdapter(_BaseMultiBuyer):
-    """Portfolio-level: at most one open position across all mints."""
+    """Experimental rolling-flow momentum sniper with one portfolio position.
 
-    def __init__(self, **kwargs):
+    Unlike the original same-transaction cluster rule, this lane aggregates
+    distinct non-creator buyers and net flow across a short receive-time window.
+    The window is causal: only the current and preceding transactions are used.
+    """
+
+    def __init__(
+        self,
+        *,
+        rolling_window_ms: int = 1000,
+        rolling_min_buyers: int = 3,
+        rolling_min_buy_sol: float = 0.10,
+        rolling_min_net_buy_sol: float = 0.10,
+        rolling_max_sell_ratio: float = 0.25,
+        rolling_min_move: float = 0.08,
+        rolling_max_move: float = 0.15,
+        rolling_min_transactions: int = 2,
+        rolling_max_launch_age_seconds: int = 30,
+        reentry_cooldown_ms: int = 60_000,
+        **kwargs,
+    ):
         super().__init__("A", **kwargs)
         self.open_mint: str | None = None
+        self.rolling_window_ms = int(rolling_window_ms)
+        self.rolling_min_buyers = int(rolling_min_buyers)
+        self.rolling_min_buy_sol = float(rolling_min_buy_sol)
+        self.rolling_min_net_buy_sol = float(rolling_min_net_buy_sol)
+        self.rolling_max_sell_ratio = float(rolling_max_sell_ratio)
+        self.rolling_min_move = float(rolling_min_move)
+        self.rolling_max_move = float(rolling_max_move)
+        self.rolling_min_transactions = int(rolling_min_transactions)
+        self.rolling_max_launch_age_seconds = int(rolling_max_launch_age_seconds)
+        self.reentry_cooldown_ms = int(reentry_cooldown_ms)
+        if (self.rolling_window_ms <= 0 or self.rolling_min_buyers < 1 or
+            self.rolling_min_buy_sol < 0 or self.rolling_min_net_buy_sol < 0 or
+            not 0 <= self.rolling_max_sell_ratio <= 1 or
+            not 0 <= self.rolling_min_move <= self.rolling_max_move or
+            self.rolling_min_transactions < 1 or self.rolling_max_launch_age_seconds < 0 or
+            self.reentry_cooldown_ms < 0):
+            raise ValueError("invalid rolling-flow strategy configuration")
 
     def __call__(self, summary: dict) -> Iterable[Intent] | None:
         mint = summary.get("mint")
         if not mint:
             return None
-        # Exit path first
-        exits = self._maybe_exit(summary)
-        if exits:
-            return exits
 
-        if self.open_mint is not None:
-            return None  # portfolio constraint
+        received_ms = int(summary.get("received_ms") or 0)
+        state = self.pending.get(mint)
+        if not isinstance(state, dict) or not isinstance(state.get("window"), list):
+            state = {"window": [], "last_trade_ms": 0, "buy_pending": False}
+            self.pending[mint] = state
 
-        buyers = summary.get("buyer_count") or 0
-        if (buyers < self.min_buyers or
-            (summary.get("buy_sol") or 0.0) < self.min_buy_sol or
-            (summary.get("net_buy_sol") or 0.0) <= 0 or
-            bool(summary.get("creator_sell"))):
-            # Start or refresh pending signal
-            if buyers >= 1 and summary.get("first_buyer_wallet"):
-                self.pending[mint] = {
-                    "signal_ms": summary["received_ms"],
-                    "signal_wallet": summary.get("first_buyer_wallet"),
-                    "buyers": set(summary.get("buyer_wallets") or []),
-                }
+        current = {
+            "received_ms": received_ms,
+            "signature": str(summary.get("signature") or ""),
+            "buyers": sorted({str(x) for x in (summary.get("buyer_wallets") or []) if x}),
+            "buy_sol": float(summary.get("buy_sol") or 0.0),
+            "sell_sol": float(summary.get("sell_sol") or 0.0),
+            "net_buy_sol": float(summary.get("net_buy_sol") or 0.0),
+            "creator_buy": bool(summary.get("creator_buy")),
+            "creator_sell": bool(summary.get("creator_sell")),
+            "first_price": float(summary.get("first_event_price_sol") or summary.get("final_price_sol") or 0.0),
+            "final_price": float(summary.get("final_price_sol") or 0.0),
+        }
+        window = state["window"]
+        if not window or window[-1].get("signature") != current["signature"]:
+            window.append(current)
+        cutoff = received_ms - self.rolling_window_ms
+        state["window"] = [item for item in window if int(item.get("received_ms") or 0) >= cutoff]
+        window = state["window"]
+
+        # Keep collecting per-mint flow while another token occupies this lane.
+        # This allows the lane to act on a still-valid rolling window after its
+        # current position closes, without using future transactions.
+        if self.open_mint == mint:
+            if state.get("buy_pending"):
+                return None
+            exits = self._maybe_exit(summary)
+            return exits or None
+        if self.open_mint is not None or state.get("buy_pending"):
             return None
 
-        # Multi-buyer present in this transaction → signal entry
-        signal_wallet = summary.get("first_buyer_wallet")
-        if signal_wallet in self.locked_wallets:
+        last_trade_ms = int(state.get("last_trade_ms") or 0)
+        if last_trade_ms and received_ms - last_trade_ms < self.reentry_cooldown_ms:
             return None
+        if int(summary.get("t_plus") or 0) > self.rolling_max_launch_age_seconds:
+            return None
+        if len(window) < self.rolling_min_transactions:
+            return None
+
+        buyers = set()
+        gross_buy_sol = 0.0
+        net_buy_sol = 0.0
+        sell_sol = 0.0
+        creator_buy = False
+        creator_sell = False
+        for item in window:
+            buyers.update(item.get("buyers") or [])
+            gross_buy_sol += float(item.get("buy_sol") or 0.0)
+            net_buy_sol += float(item.get("net_buy_sol") or 0.0)
+            sell_sol += float(item.get("sell_sol") or 0.0)
+            creator_buy = creator_buy or bool(item.get("creator_buy"))
+            creator_sell = creator_sell or bool(item.get("creator_sell"))
+
+        first_price = next(
+            (float(item.get("first_price") or item.get("final_price") or 0.0)
+             for item in window if float(item.get("first_price") or item.get("final_price") or 0.0) > 0),
+            0.0,
+        )
+        current_price = current["final_price"]
+        move = current_price / first_price - 1.0 if first_price > 0 and current_price > 0 else None
+        sell_ratio = sell_sol / gross_buy_sol if gross_buy_sol > 0 else float("inf")
+
+        if (
+            len(buyers) < self.rolling_min_buyers
+            or gross_buy_sol < self.rolling_min_buy_sol
+            or net_buy_sol < self.rolling_min_net_buy_sol
+            or creator_buy
+            or creator_sell
+            or sell_ratio > self.rolling_max_sell_ratio
+            or move is None
+            or move < self.rolling_min_move
+            or move > self.rolling_max_move
+        ):
+            return None
+
+        signal_wallet = summary.get("first_buyer_wallet") or (sorted(buyers)[0] if buyers else None)
+        state["buy_pending"] = True
+        state["last_signal"] = {
+            "received_ms": received_ms,
+            "signature": current["signature"],
+            "unique_buyers": len(buyers),
+            "gross_buy_sol": round(gross_buy_sol, 9),
+            "net_buy_sol": round(net_buy_sol, 9),
+            "sell_ratio": round(sell_ratio, 6),
+            "price_move": round(move, 6),
+            "window_transactions": len(window),
+        }
         self.open_mint = mint
         self._record_entry(summary, signal_wallet)
-        self.pending.pop(mint, None)
         return [
             Intent(
                 "A",
                 mint,
                 "buy",
-                summary["received_ms"],
+                received_ms,
                 self.delay_ms,
                 self.stake,
-                trigger="multi_buyer_portfolio",
+                trigger="rolling_flow_1s_3buyers_8to15pct",
                 expires_ms=self.expires_ms,
             )
         ]
