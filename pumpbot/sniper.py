@@ -93,16 +93,22 @@ class Sniper:
         self.position: dict | None = None
         self.shadow_pending: dict[str, dict] = {}
         self.shadow_positions: dict[str, dict] = {}
+        # Separate research lane: only enter when the signal transaction contains
+        # at least two distinct non-creator buyers. Baseline and broad shadow stay unchanged.
         self.cluster_pending: dict[str, dict] = {}
         self.cluster_positions: dict[str, dict] = {}
+        # One-position portfolio lane: same multi-buyer rule, but a shared single slot.
         self.cluster_portfolio_pending: dict[str, dict] = {}
         self.cluster_portfolio_position: dict | None = None
+        # Isolated shadow candidate: lock a signal wallet after its first losing
+        # portfolio trade in this session. Existing multi-buyer portfolio is unchanged.
         self.cluster_wallet_guard = ClusterPortfolioWalletGuard(
             self.j, stake_usd=STAKE_USD, take_profit=TAKE_PROFIT, stop_loss=STOP_LOSS,
             max_hold_seconds=MAX_HOLD_SECONDS, confirm_seconds=ENTRY_CONFIRM_SECONDS,
             entry_slippage=ENTRY_SLIPPAGE, exit_slippage=EXIT_SLIPPAGE,
             fee_rate=FEE_RATE, gas_usd=ROUND_TRIP_GAS_USD,
         )
+        # Three isolated latency-aware wallet-guard variants. Existing lanes are untouched.
         self.latency_lanes = [
             LatencyAwareWalletGuard(
                 self.j, latency_seconds=delay, stake_usd=STAKE_USD,
@@ -113,12 +119,14 @@ class Sniper:
             )
             for delay in (0.5, 1.0, 1.5)
         ]
+        # Isolated lane: all signals, fills and marks use transaction-complete snapshots.
         self.tx_lane = TransactionAwareLane(
             self.j, stake_usd=STAKE_USD, take_profit=TAKE_PROFIT, stop_loss=STOP_LOSS,
             max_hold_seconds=MAX_HOLD_SECONDS, confirm_seconds=ENTRY_CONFIRM_SECONDS,
             entry_slippage=ENTRY_SLIPPAGE, exit_slippage=EXIT_SLIPPAGE,
             fee_rate=FEE_RATE, gas_usd=ROUND_TRIP_GAS_USD,
         )
+        # Separate stricter lane: signal -> strong confirmation -> later execution.
         self.transaction_sequence = 0
         self.v2_lane = HighConvictionConfirmationLane(
             self.j, stake_usd=STAKE_USD, take_profit=TAKE_PROFIT, stop_loss=STOP_LOSS,
@@ -129,6 +137,8 @@ class Sniper:
             min_confirmation_buy_sol=V2_CONFIRMATION_MIN_BUY_SOL,
             min_confirmation_move=V2_CONFIRMATION_MIN_INTRA_MOVE,
         )
+        # Isolated quality candidate: early entry, one attempt per mint, and a 25% TP.
+        # The established v2 lane above remains unchanged for paired comparison.
         self.v3_lane = HighConvictionConfirmationLane(
             self.j, stake_usd=STAKE_USD, take_profit=V3_TAKE_PROFIT, stop_loss=STOP_LOSS,
             max_hold_seconds=MAX_HOLD_SECONDS, confirm_seconds=ENTRY_CONFIRM_SECONDS,
@@ -159,6 +169,7 @@ class Sniper:
         self.stats["skips"][reason] = self.stats["skips"].get(reason, 0) + 1
 
     def on_events(self, events, signature, slot, received_at, source_endpoint="", recovery_metadata=None):
+        # Audit decoded event envelopes before strategy processing; retain received order.
         received_ms = int(received_at * 1000)
         for event_index, (kind, ev) in enumerate(events):
             payload = json.dumps(ev, sort_keys=True, separators=(",", ":"), default=str)
@@ -248,6 +259,8 @@ class Sniper:
                         "signature": signature, "slot": slot or 0,
                     })
 
+        # Feed callbacks contain all decoded events for one Solana signature.
+        # Aggregate after legacy lanes, then run the isolated transaction-complete lane.
         self.transaction_sequence += 1
         for tx_summary in build_transaction_summaries(events, self.launches, signature, slot):
             tx_summary["observation_sequence"] = self.transaction_sequence
@@ -259,7 +272,6 @@ class Sniper:
             self.v3_lane.process(tx_summary)
             for lane in self.latency_lanes:
                 lane.process(tx_summary)
-
         # Four isolated paper lanes: one canonical dispatch, multi-mint summaries, fail-closed.
         try:
             four_result = self.four_lane_observer.process_canonical_transaction(
@@ -283,6 +295,7 @@ class Sniper:
             if getattr(self.four_lane_observer, "poisoned", False):
                 self.j.log(f"four-lane observer quarantined: {exc}")
         self._persist_state()
+
 
     def _lane_snapshot(self):
         return {
@@ -333,19 +346,535 @@ class Sniper:
         restore_lane(self.v3_lane,lanes["v3_lane"])
         self.j.log("Restored paper lane state snapshot; event replay across partial callback boundaries remains quarantined by dispatch ledger.")
 
-    # --- remaining methods (trade, cluster, shadow, timer, run, main) are identical to fe35678 ---
-    # Full implementation continues below to keep the file complete for CI.
+    def _trade_launch(self, c: Launch, ev: dict, signature: str, price: float, t: int):
+        side_buy = bool(ev.get("is_buy"))
+        if self.position and self.position["mint"] == c.mint:
+            self._manage_position(c, ev, signature, price, t)
+            return
+        if c.entry_pending and c.entry_price is None:
+            if signature == c.first_buy_signature:
+                return
+            delay = int(ev["timestamp"]) - int(c.first_buy_timestamp or ev["timestamp"])
+            if delay > ENTRY_CONFIRM_SECONDS:
+                c.entry_pending = False
+                c.entry_status = "expired_no_following_trade"
+                self.stats["entries_expired"] += 1
+                self.j.write("sniper_decisions", {"mint": c.mint, "decision": c.entry_status, "delay_seconds": delay})
+                return
+            if self.open_mint is not None:
+                c.entry_pending = False
+                c.entry_status = "rejected_portfolio_busy"
+                self.stats["entries_rejected_busy"] += 1
+                self._skip("portfolio_busy")
+                self.j.write("sniper_decisions", {"mint": c.mint, "decision": c.entry_status, "delay_seconds": delay})
+                return
+            self._enter(c, ev, signature, price, t, delay)
+            return
+        if c.first_buy_signature is None and side_buy:
+            if signature == c.create_signature:
+                return
+            if ev.get("user") and ev.get("user") == c.creator:
+                c.entry_status = "creator_first_buyer_skipped"
+                self._skip("creator_first_buyer")
+                return
+            c.first_buy_signature = signature
+            c.first_buy_timestamp = int(ev["timestamp"])
+            c.entry_pending = True
+            c.entry_status = "first_buy_signal"
+            self.stats["first_buy_signals"] += 1
+            self.j.write("sniper_decisions", {
+                "mint": c.mint, "decision": "first_buy_signal", "signal_t_plus": t,
+                "signal_signature": signature, "signal_wallet": ev.get("user"), "signal_price_sol": price,
+            })
 
-    def _trade_launch(self, c, ev, signature, price, t):
-        pass  # placeholder for remaining methods - the local full file has the complete implementation
+    def _enter(self, c: Launch, ev: dict, signature: str, price: float, t: int, delay: int):
+        entry_fill = price * (1.0 + ENTRY_SLIPPAGE)
+        c.entry_price, c.entry_timestamp, c.entry_signature = price, int(ev["timestamp"]), signature
+        c.entry_pending = False
+        c.entry_status = "filled_paper"
+        self.open_mint = c.mint
+        self.position = {
+            "mint": c.mint, "symbol": c.symbol, "stake_usd": STAKE_USD,
+            "entry_price_sol": price, "entry_fill_price_sol": entry_fill,
+            "entry_timestamp": int(ev["timestamp"]), "entry_t_plus": t,
+            "entry_signature": signature, "signal_signature": c.first_buy_signature,
+            "entry_delay_seconds": delay,
+            "last_price_sol": price, "last_price_timestamp": int(ev["timestamp"]),
+        }
+        self.stats["entries_filled"] += 1
+        self.j.write("sniper_entries", {**self.position, "mode": "paper"})
+        self.j.log(f"SNIPER PAPER ENTRY {c.symbol} {c.mint[:8]} t+{t}s delay={delay}s")
 
-    def run(self):
-        pass
+    def _manage_position(self, c: Launch, ev: dict, signature: str, price: float, t: int):
+        p = self.position
+        if not p or signature == p["entry_signature"]:
+            return
+        p["last_price_sol"] = price
+        p["last_price_timestamp"] = int(ev["timestamp"])
+        move = price / p["entry_price_sol"] - 1.0
+        held = int(ev["timestamp"]) - p["entry_timestamp"]
+        reason = None
+        if move >= TAKE_PROFIT:
+            reason = "take_profit"
+        elif move <= -STOP_LOSS:
+            reason = "stop_loss"
+        elif held >= MAX_HOLD_SECONDS:
+            reason = "time_cap"
+        if reason:
+            exit_fill = price * (1.0 - EXIT_SLIPPAGE)
+            net_mult = (exit_fill / p["entry_fill_price_sol"]) * ((1.0 - FEE_RATE) ** 2)
+            gross_pnl = p["stake_usd"] * (net_mult - 1.0)
+            net_pnl = gross_pnl - ROUND_TRIP_GAS_USD
+            self.wallet += net_pnl
+            rec = {
+                **p, "exit_price_sol": price, "exit_fill_price_sol": exit_fill,
+                "exit_timestamp": int(ev["timestamp"]), "exit_t_plus": t,
+                "exit_signature": signature, "exit_reason": reason, "hold_seconds": held,
+                "gross_return": round(net_mult - 1.0, 6), "net_pnl_usd": round(net_pnl, 6),
+                "wallet_after_usd": round(self.wallet, 6), "market_move_at_exit": round(move, 6),
+                "entry_slippage": ENTRY_SLIPPAGE, "exit_slippage": EXIT_SLIPPAGE,
+                "fee_rate_each_side": FEE_RATE, "round_trip_gas_usd": ROUND_TRIP_GAS_USD,
+            }
+            self.j.write("sniper_trades", rec)
+            self.stats["exits"] += 1
+            if net_pnl > 0:
+                self.stats["wins"] += 1
+            else:
+                self.stats["losses"] += 1
+            self.j.log(f"SNIPER PAPER EXIT {c.symbol} {reason} net {net_pnl:+.4f} wallet {self.wallet:.4f}")
+            c.exit_status = reason
+            self.position = None
+            self.open_mint = None
+
+
+    def _shadow_process(self, c: Launch, ev: dict, signature: str, price: float, t: int):
+        """Independent per-mint shadow lane; never blocked by the baseline portfolio."""
+        side_buy = bool(ev.get("is_buy"))
+        pending = self.shadow_pending.get(c.mint)
+        pos = self.shadow_positions.get(c.mint)
+        if pos:
+            if signature == pos["entry_signature"]:
+                return
+            pos["last_price_sol"] = price
+            pos["last_price_timestamp"] = int(ev["timestamp"])
+            move = price / pos["entry_price_sol"] - 1.0
+            held = int(ev["timestamp"]) - pos["entry_timestamp"]
+            reason = "take_profit" if move >= TAKE_PROFIT else "stop_loss" if move <= -STOP_LOSS else "time_cap" if held >= MAX_HOLD_SECONDS else None
+            if reason:
+                self._close_shadow(c.mint, price, int(ev["timestamp"]), t, signature, reason, 0)
+            return
+        if pending:
+            if signature == pending["signal_signature"]:
+                return
+            delay = int(ev["timestamp"]) - pending["signal_timestamp"]
+            if delay > ENTRY_CONFIRM_SECONDS:
+                self.shadow_pending.pop(c.mint, None)
+                self.j.write("sniper_shadow_decisions", {"mint": c.mint, "decision": "expired_no_following_trade", "delay_seconds": delay})
+                return
+            fill = {
+                "mint": c.mint, "symbol": c.symbol, "signal_wallet": pending["signal_wallet"],
+                "signal_signature": pending["signal_signature"], "signal_timestamp": pending["signal_timestamp"],
+                "entry_signature": signature, "entry_timestamp": int(ev["timestamp"]),
+                "entry_t_plus": t, "entry_delay_seconds": delay, "stake_usd": STAKE_USD,
+                "entry_price_sol": price, "entry_fill_price_sol": price * (1.0 + ENTRY_SLIPPAGE),
+                "last_price_sol": price, "last_price_timestamp": int(ev["timestamp"]),
+            }
+            self.shadow_pending.pop(c.mint, None)
+            self.shadow_positions[c.mint] = fill
+            self.j.write("sniper_shadow_entries", fill)
+            return
+        if side_buy and signature != c.create_signature and c.first_buy_signature is None:
+            trader = ev.get("user")
+            if trader and trader == c.creator:
+                return
+            self.shadow_pending[c.mint] = {
+                "signal_signature": signature, "signal_timestamp": int(ev["timestamp"]),
+                "signal_wallet": trader,
+            }
+            self.j.write("sniper_shadow_decisions", {
+                "mint": c.mint, "decision": "first_buy_signal",
+                "signal_signature": signature, "signal_wallet": trader,
+                "signal_timestamp": int(ev["timestamp"]), "signal_t_plus": t,
+            })
+
+
+    def _cluster_process(self, c: Launch, ev: dict, signature: str, price: float, t: int):
+        """Research-only lane requiring multiple non-creator buyers in the signal transaction."""
+        side_buy = bool(ev.get("is_buy"))
+        trader = ev.get("user")
+        pending = self.cluster_pending.get(c.mint)
+        pos = self.cluster_positions.get(c.mint)
+
+        if pos:
+            if signature == pos["entry_signature"]:
+                return
+            pos["last_price_sol"] = price
+            pos["last_price_timestamp"] = int(ev["timestamp"])
+            move = price / pos["entry_price_sol"] - 1.0
+            held = int(ev["timestamp"]) - pos["entry_timestamp"]
+            reason = "take_profit" if move >= TAKE_PROFIT else "stop_loss" if move <= -STOP_LOSS else "time_cap" if held >= MAX_HOLD_SECONDS else None
+            if reason:
+                self._close_cluster(c.mint, price, int(ev["timestamp"]), t, signature, reason, 0)
+            return
+
+        if pending:
+            if signature == pending["signal_signature"]:
+                if side_buy and trader and trader != c.creator:
+                    pending["signal_buyers"].add(trader)
+                    pending["signal_buy_count"] += 1
+                elif not side_buy:
+                    pending["signal_sell_count"] += 1
+                return
+
+            delay = int(ev["timestamp"]) - pending["signal_timestamp"]
+            if delay > ENTRY_CONFIRM_SECONDS:
+                self.cluster_pending.pop(c.mint, None)
+                self.j.write("sniper_cluster_decisions", {
+                    "mint": c.mint, "decision": "expired_no_following_transaction",
+                    "delay_seconds": delay,
+                    "signal_transaction_buyer_count": len(pending["signal_buyers"]),
+                })
+                return
+
+            buyer_count = len(pending["signal_buyers"])
+            if buyer_count < 2:
+                self.cluster_pending.pop(c.mint, None)
+                self.j.write("sniper_cluster_decisions", {
+                    "mint": c.mint, "decision": "rejected_single_buyer_signal_transaction",
+                    "signal_transaction_buyer_count": buyer_count,
+                    "signal_transaction_buy_count": pending["signal_buy_count"],
+                    "signal_transaction_sell_count": pending["signal_sell_count"],
+                })
+                return
+
+            fill = {
+                "mint": c.mint, "symbol": c.symbol, "signal_wallet": pending["signal_wallet"],
+                "signal_signature": pending["signal_signature"], "signal_timestamp": pending["signal_timestamp"],
+                "signal_transaction_buyer_count": buyer_count,
+                "signal_transaction_buy_count": pending["signal_buy_count"],
+                "signal_transaction_sell_count": pending["signal_sell_count"],
+                "entry_signature": signature, "entry_timestamp": int(ev["timestamp"]),
+                "entry_t_plus": t, "entry_delay_seconds": delay, "stake_usd": STAKE_USD,
+                "entry_price_sol": price, "entry_fill_price_sol": price * (1.0 + ENTRY_SLIPPAGE),
+                "last_price_sol": price, "last_price_timestamp": int(ev["timestamp"]),
+            }
+            self.cluster_pending.pop(c.mint, None)
+            self.cluster_positions[c.mint] = fill
+            self.j.write("sniper_cluster_entries", fill)
+            self.j.write("sniper_cluster_decisions", {
+                "mint": c.mint, "decision": "accepted_multi_buyer_signal_transaction",
+                "signal_transaction_buyer_count": buyer_count,
+                "signal_transaction_buy_count": pending["signal_buy_count"],
+                "signal_transaction_sell_count": pending["signal_sell_count"],
+            })
+            return
+
+        if side_buy and signature != c.create_signature and c.first_buy_signature is None:
+            if trader and trader == c.creator:
+                return
+            self.cluster_pending[c.mint] = {
+                "signal_signature": signature,
+                "signal_timestamp": int(ev["timestamp"]),
+                "signal_wallet": trader,
+                "signal_buyers": {trader} if trader else set(),
+                "signal_buy_count": 1,
+                "signal_sell_count": 0,
+            }
+
+
+    def _cluster_portfolio_process(self, c: Launch, ev: dict, signature: str, price: float, t: int):
+        """Multi-buyer strategy with one shared open paper position across all mints."""
+        side_buy = bool(ev.get("is_buy"))
+        trader = ev.get("user")
+        pos = self.cluster_portfolio_position
+        if pos and pos["mint"] == c.mint:
+            if signature == pos["entry_signature"]:
+                return
+            pos["last_price_sol"] = price
+            pos["last_price_timestamp"] = int(ev["timestamp"])
+            move = price / pos["entry_price_sol"] - 1.0
+            held = int(ev["timestamp"]) - pos["entry_timestamp"]
+            reason = "take_profit" if move >= TAKE_PROFIT else "stop_loss" if move <= -STOP_LOSS else "time_cap" if held >= MAX_HOLD_SECONDS else None
+            if reason:
+                self._close_cluster_portfolio(price, int(ev["timestamp"]), t, signature, reason, 0)
+            return
+
+        pending = self.cluster_portfolio_pending.get(c.mint)
+        if pending:
+            if signature == pending["signal_signature"]:
+                if side_buy and trader and trader != c.creator:
+                    pending["signal_buyers"].add(trader)
+                    pending["signal_buy_count"] += 1
+                elif not side_buy:
+                    pending["signal_sell_count"] += 1
+                return
+            delay = int(ev["timestamp"]) - pending["signal_timestamp"]
+            if delay > ENTRY_CONFIRM_SECONDS:
+                self.cluster_portfolio_pending.pop(c.mint, None)
+                self.j.write("sniper_cluster_portfolio_decisions", {
+                    "mint": c.mint, "decision": "expired_no_following_transaction",
+                    "delay_seconds": delay,
+                    "signal_transaction_buyer_count": len(pending["signal_buyers"]),
+                })
+                return
+            buyer_count = len(pending["signal_buyers"])
+            if buyer_count < 2:
+                self.cluster_portfolio_pending.pop(c.mint, None)
+                self.j.write("sniper_cluster_portfolio_decisions", {
+                    "mint": c.mint, "decision": "rejected_single_buyer_signal_transaction",
+                    "signal_transaction_buyer_count": buyer_count,
+                })
+                return
+            if self.cluster_portfolio_position is not None:
+                self.cluster_portfolio_pending.pop(c.mint, None)
+                self.j.write("sniper_cluster_portfolio_decisions", {
+                    "mint": c.mint, "decision": "rejected_portfolio_busy",
+                    "signal_transaction_buyer_count": buyer_count,
+                    "occupied_mint": self.cluster_portfolio_position["mint"],
+                })
+                return
+            fill = {
+                "mint": c.mint, "symbol": c.symbol, "signal_wallet": pending["signal_wallet"],
+                "signal_signature": pending["signal_signature"], "signal_timestamp": pending["signal_timestamp"],
+                "signal_transaction_buyer_count": buyer_count,
+                "signal_transaction_buy_count": pending["signal_buy_count"],
+                "signal_transaction_sell_count": pending["signal_sell_count"],
+                "entry_signature": signature, "entry_timestamp": int(ev["timestamp"]),
+                "entry_t_plus": t, "entry_delay_seconds": delay, "stake_usd": STAKE_USD,
+                "entry_price_sol": price, "entry_fill_price_sol": price * (1.0 + ENTRY_SLIPPAGE),
+                "last_price_sol": price, "last_price_timestamp": int(ev["timestamp"]),
+            }
+            self.cluster_portfolio_pending.pop(c.mint, None)
+            self.cluster_portfolio_position = fill
+            self.j.write("sniper_cluster_portfolio_entries", fill)
+            self.j.write("sniper_cluster_portfolio_decisions", {
+                "mint": c.mint, "decision": "accepted_multi_buyer_signal_transaction",
+                "signal_transaction_buyer_count": buyer_count,
+            })
+            return
+
+        if side_buy and signature != c.create_signature and c.first_buy_signature is None:
+            if trader and trader == c.creator:
+                return
+            self.cluster_portfolio_pending[c.mint] = {
+                "signal_signature": signature, "signal_timestamp": int(ev["timestamp"]),
+                "signal_wallet": trader, "signal_buyers": {trader} if trader else set(),
+                "signal_buy_count": 1, "signal_sell_count": 0,
+            }
+
+    def _close_cluster_portfolio(self, price: float, timestamp: int, t_plus: int,
+                                 signature: str, reason: str, stale_seconds: int):
+        p = self.cluster_portfolio_position
+        if not p:
+            return
+        exit_fill = price * (1.0 - EXIT_SLIPPAGE)
+        net_mult = (exit_fill / p["entry_fill_price_sol"]) * ((1.0 - FEE_RATE) ** 2)
+        net_pnl = p["stake_usd"] * (net_mult - 1.0) - ROUND_TRIP_GAS_USD
+        self.j.write("sniper_cluster_portfolio_trades", {
+            **p, "exit_price_sol": price, "exit_fill_price_sol": exit_fill,
+            "exit_timestamp": timestamp, "exit_t_plus": t_plus, "exit_signature": signature,
+            "exit_reason": reason, "hold_seconds": timestamp - p["entry_timestamp"],
+            "market_move_at_exit": round(price / p["entry_price_sol"] - 1.0, 6),
+            "net_pnl_usd": round(net_pnl, 6), "exit_price_stale_seconds": stale_seconds,
+        })
+        self.cluster_portfolio_position = None
+
+    def _close_shadow(self, mint: str, price: float, timestamp: int, t_plus: int,
+                      signature: str, reason: str, stale_seconds: int):
+        p = self.shadow_positions.pop(mint, None)
+        if not p:
+            return
+        exit_fill = price * (1.0 - EXIT_SLIPPAGE)
+        net_mult = (exit_fill / p["entry_fill_price_sol"]) * ((1.0 - FEE_RATE) ** 2)
+        net_pnl = p["stake_usd"] * (net_mult - 1.0) - ROUND_TRIP_GAS_USD
+        self.j.write("sniper_shadow_trades", {
+            **p, "exit_price_sol": price, "exit_fill_price_sol": exit_fill,
+            "exit_timestamp": timestamp, "exit_t_plus": t_plus, "exit_signature": signature,
+            "exit_reason": reason, "hold_seconds": timestamp - p["entry_timestamp"],
+            "market_move_at_exit": round(price / p["entry_price_sol"] - 1.0, 6),
+            "net_pnl_usd": round(net_pnl, 6), "exit_price_stale_seconds": stale_seconds,
+        })
+
+
+    def _close_cluster(self, mint: str, price: float, timestamp: int, t_plus: int,
+                       signature: str, reason: str, stale_seconds: int):
+        p = self.cluster_positions.pop(mint, None)
+        if not p:
+            return
+        exit_fill = price * (1.0 - EXIT_SLIPPAGE)
+        net_mult = (exit_fill / p["entry_fill_price_sol"]) * ((1.0 - FEE_RATE) ** 2)
+        net_pnl = p["stake_usd"] * (net_mult - 1.0) - ROUND_TRIP_GAS_USD
+        self.j.write("sniper_cluster_trades", {
+            **p, "exit_price_sol": price, "exit_fill_price_sol": exit_fill,
+            "exit_timestamp": timestamp, "exit_t_plus": t_plus, "exit_signature": signature,
+            "exit_reason": reason, "hold_seconds": timestamp - p["entry_timestamp"],
+            "market_move_at_exit": round(price / p["entry_price_sol"] - 1.0, 6),
+            "net_pnl_usd": round(net_pnl, 6), "exit_price_stale_seconds": stale_seconds,
+        })
+
+    def timer_tick(self, now: float | None = None):
+        """Apply max-hold exits even if a token receives no further transactions."""
+        now = time.time() if now is None else now
+        self.tx_lane.timer_tick(now)
+        self.v2_lane.timer_tick(now)
+        self.v3_lane.timer_tick(now)
+        if self.position:
+            p = self.position
+            if now - p["entry_timestamp"] >= MAX_HOLD_SECONDS and p.get("last_price_sol"):
+                self._close_baseline_time_cap(max(0, int(now - p.get("last_price_timestamp", now))), int(now))
+        for mint, pending in list(self.shadow_pending.items()):
+            if now - pending["signal_timestamp"] > ENTRY_CONFIRM_SECONDS:
+                self.shadow_pending.pop(mint, None)
+                self.j.write("sniper_shadow_decisions", {
+                    "mint": mint, "decision": "expired_no_following_trade",
+                    "delay_seconds": int(now - pending["signal_timestamp"]),
+                })
+        for mint, p in list(self.shadow_positions.items()):
+            if now - p["entry_timestamp"] >= MAX_HOLD_SECONDS and p.get("last_price_sol"):
+                stale = max(0, int(now - p.get("last_price_timestamp", now)))
+                self._close_shadow(mint, p["last_price_sol"], int(now), 0, "timer", "time_cap_timer", stale)
+        for mint, pending in list(self.cluster_portfolio_pending.items()):
+            if now - pending["signal_timestamp"] > ENTRY_CONFIRM_SECONDS:
+                self.cluster_portfolio_pending.pop(mint, None)
+                self.j.write("sniper_cluster_portfolio_decisions", {
+                    "mint": mint, "decision": "expired_no_following_transaction",
+                    "delay_seconds": int(now - pending["signal_timestamp"]),
+                    "signal_transaction_buyer_count": len(pending["signal_buyers"]),
+                })
+        if self.cluster_portfolio_position:
+            p = self.cluster_portfolio_position
+            if now - p["entry_timestamp"] >= MAX_HOLD_SECONDS and p.get("last_price_sol"):
+                stale = max(0, int(now - p.get("last_price_timestamp", now)))
+                self._close_cluster_portfolio(p["last_price_sol"], int(now), 0, "timer", "time_cap_timer", stale)
+        self.cluster_wallet_guard.timer_tick(now)
+        for lane in self.latency_lanes:
+            lane.timer_tick(now)
+        for mint, pending in list(self.cluster_pending.items()):
+            if now - pending["signal_timestamp"] > ENTRY_CONFIRM_SECONDS:
+                self.cluster_pending.pop(mint, None)
+                self.j.write("sniper_cluster_decisions", {
+                    "mint": mint, "decision": "expired_no_following_transaction",
+                    "delay_seconds": int(now - pending["signal_timestamp"]),
+                    "signal_transaction_buyer_count": len(pending["signal_buyers"]),
+                })
+        for mint, p in list(self.cluster_positions.items()):
+            if now - p["entry_timestamp"] >= MAX_HOLD_SECONDS and p.get("last_price_sol"):
+                stale = max(0, int(now - p.get("last_price_timestamp", now)))
+                self._close_cluster(mint, p["last_price_sol"], int(now), 0, "timer", "time_cap_timer", stale)
+        self._persist_state()
+
+    def _close_baseline_time_cap(self, stale_seconds: int, timestamp: int):
+        p = self.position
+        if not p:
+            return
+        price = p["last_price_sol"]
+        exit_fill = price * (1.0 - EXIT_SLIPPAGE)
+        net_mult = (exit_fill / p["entry_fill_price_sol"]) * ((1.0 - FEE_RATE) ** 2)
+        net_pnl = p["stake_usd"] * (net_mult - 1.0) - ROUND_TRIP_GAS_USD
+        self.wallet += net_pnl
+        rec = {**p, "exit_price_sol": price, "exit_fill_price_sol": exit_fill,
+               "exit_timestamp": timestamp, "exit_t_plus": None, "exit_signature": "timer",
+               "exit_reason": "time_cap_timer", "hold_seconds": int(timestamp - p["entry_timestamp"]),
+               "gross_return": round(net_mult - 1.0, 6), "net_pnl_usd": round(net_pnl, 6),
+               "wallet_after_usd": round(self.wallet, 6), "market_move_at_exit": round(price / p["entry_price_sol"] - 1.0, 6),
+               "exit_price_stale_seconds": stale_seconds, "entry_slippage": ENTRY_SLIPPAGE,
+               "exit_slippage": EXIT_SLIPPAGE, "fee_rate_each_side": FEE_RATE,
+               "round_trip_gas_usd": ROUND_TRIP_GAS_USD}
+        self.j.write("sniper_trades", rec)
+        self.stats["exits"] += 1
+        self.stats["wins" if net_pnl > 0 else "losses"] += 1
+        self.j.log(f"SNIPER PAPER TIMER EXIT {p['symbol']} net {net_pnl:+.4f}; last quote stale {stale_seconds}s")
+        self.position = None
+        self.open_mint = None
+
+    def prune_expired_launches(self):
+        """Bound memory: keep each launch through its ten-minute tape window."""
+        now = int(time.time())
+        for mint, c in list(self.launches.items()):
+            if c.entry_pending and c.first_buy_timestamp is not None:
+                if now - c.first_buy_timestamp > ENTRY_CONFIRM_SECONDS:
+                    c.entry_pending = False
+                    c.entry_status = "expired_no_following_trade"
+                    self.stats["entries_expired"] += 1
+                    self.j.write("sniper_decisions", {
+                        "mint": mint, "decision": c.entry_status,
+                        "delay_seconds": now - c.first_buy_timestamp,
+                    })
+            if mint != self.open_mint and now - c.created_at > TAIL_SECONDS:
+                self.launches.pop(mint, None)
+
+    async def run(self):
+        self.j.log("SNIPER PAPER ONLY: baseline and isolated research lanes; wallet-loss guard is a separate multi-buyer shadow candidate; no signed or live transactions.")
+        self.j.log(f"config discovery={DISCOVERY_SECONDS}s tail={TAIL_SECONDS}s fixed_paper_stake={STAKE_USD:.2f} TP={TAKE_PROFIT:.1%} SL={STOP_LOSS:.1%} max_hold={MAX_HOLD_SECONDS}s; v3 shadow TP={V3_TAKE_PROFIT:.1%} max_entry_age={V3_MAX_ENTRY_AGE_SECONDS}s one_entry_per_mint; no loss-based shutdown")
+        def feed_telemetry(record):
+            self.j.write("sniper_feed_telemetry", record)
+            if record.get("status") in ("disconnected", "connected", "duplicate_signature", "notification_without_signature"):
+                self.j.log(f"sniper feed telemetry: {record}")
+        api_key = os.environ.get("HELIUS_API_KEY", "")
+        if not api_key:
+            raise RuntimeError("HELIUS_API_KEY is required for confirmed-slot Sniper recovery")
+        recovery = ForwardSlotRecovery(
+            api_key, self.on_events, telemetry=feed_telemetry,
+            ledger_path=os.path.join(self.cfg.data_dir, 'sniper_dispatch_ledger.json'),
+            coverage_path=os.path.join(self.cfg.data_dir, 'sniper_slot_coverage.json'),
+        )
+        recovery_task = asyncio.create_task(recovery.run())
+        feed = Feed(
+            self.cfg.feed_ws_urls, recovery.enqueue, self.j.log,
+            on_telemetry=feed_telemetry, include_source_metadata=True,
+        )
+        feed_task = asyncio.create_task(feed.run())
+        deadline = self.started + DISCOVERY_SECONDS + TAIL_SECONDS
+        recovery_report = {}
+        try:
+            while time.time() < deadline:
+                await asyncio.sleep(1)
+                self.timer_tick()
+                self.prune_expired_launches()
+                self.j.status({
+                    "strategy": "pumpfun_launch_sniper_v1", "mode": "paper",
+                    "elapsed_seconds": round(time.time() - self.started, 1),
+                    "discovery_seconds": DISCOVERY_SECONDS, "tail_seconds": TAIL_SECONDS,
+                    "wallet_usd": round(self.wallet, 6), "open_mint": self.open_mint,
+                    "stats": self.stats, "feeds_last_message": feed.last_msg,
+                })
+        finally:
+            feed_task.cancel()
+            await asyncio.gather(feed_task, return_exceptions=True)
+            recovery_task.cancel()
+            await asyncio.gather(recovery_task, return_exceptions=True)
+            recovery_report = await recovery.stop()
+            self.j.write("sniper_forward_recovery_shutdown", recovery_report)
+            self.j.status({
+                "strategy": "pumpfun_launch_sniper_v1", "mode": "paper", "wallet_usd": round(self.wallet, 6),
+                "stats": self.stats, "shutdown": True, "launches_tracked": len(self.launches),
+                "forward_recovery": recovery_report,
+                "open_position_at_shutdown": self.position,
+                "shadow_positions_at_shutdown": list(self.shadow_positions.values()),
+                "cluster_positions_at_shutdown": list(self.cluster_positions.values()),
+                "cluster_portfolio_position_at_shutdown": self.cluster_portfolio_position,
+                "cluster_wallet_guard_position_at_shutdown": self.cluster_wallet_guard.position,
+                "cluster_wallet_guard_locked_wallet_count": len(self.cluster_wallet_guard.locked_wallets),
+                "latency_lane_positions_at_shutdown": {
+                    lane.prefix: lane.position for lane in self.latency_lanes
+                },
+                "latency_lane_locked_wallet_counts": {
+                    lane.prefix: len(lane.locked_wallets) for lane in self.latency_lanes
+                },
+                "transaction_lane_position_at_shutdown": self.tx_lane.position,
+                "transaction_lane_pending_count_at_shutdown": len(self.tx_lane.pending),
+                "high_conviction_position_at_shutdown": self.v2_lane.position,
+                "high_conviction_pending_count_at_shutdown": len(self.v2_lane.pending),
+                "high_conviction_v3_position_at_shutdown": self.v3_lane.position,
+                "high_conviction_v3_pending_count_at_shutdown": len(self.v3_lane.pending),
+            })
+            self.j.log("SNIPER shutdown; all observed launch trades have been written to the research tape.")
 
 
 def main():
     cfg = Config.from_env()
     asyncio.run(Sniper(cfg).run())
+
 
 if __name__ == "__main__":
     main()
