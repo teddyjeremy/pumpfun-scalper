@@ -21,7 +21,7 @@ class FourLanePaperObserver:
     """Run four version-pinned signal adapters against one causal transaction stream."""
 
     REQUIRED_LANES = ("A", "B", "C", "D")
-    SCHEMA_VERSION = 2
+    SCHEMA_VERSION = 3
 
     def __init__(self, adapters: dict[str, Adapter], wallets: dict[str, VirtualWallet]):
         if set(adapters) != set(self.REQUIRED_LANES) or set(wallets) != set(self.REQUIRED_LANES):
@@ -116,10 +116,10 @@ class FourLanePaperObserver:
     @classmethod
     def from_snapshot(cls, state, adapters: dict[str, Adapter]):
         expected_v1 = {"schema_version", "sequence", "last_slot", "last_received_ms", "coordinator"}
-        expected_v2 = expected_v1 | {"poisoned", "poison_reason"}
-        if not isinstance(state, dict) or state.get("schema_version") not in (1, cls.SCHEMA_VERSION):
+        expected_v2 = expected_v1 | {"poisoned", "poison_reason"}\n        expected_v3 = expected_v2 | {"adapters"}
+        if not isinstance(state, dict) or state.get("schema_version") not in (1, 2, cls.SCHEMA_VERSION):
             raise ValueError("invalid observer snapshot")
-        if set(state) != (expected_v1 if state["schema_version"] == 1 else expected_v2):
+        if set(state) != (expected_v1 if state["schema_version"] == 1 else (expected_v2 if state["schema_version"] == 2 else expected_v3)):
             raise ValueError("invalid observer snapshot fields")
         coordinator = ForwardPaperExecutionCoordinator.from_snapshot(state["coordinator"])
         obj = cls(adapters, coordinator.wallets)
