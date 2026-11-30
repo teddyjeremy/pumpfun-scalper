@@ -504,10 +504,17 @@ class LaneDAdapter(LaneAAdapter):
         ]
 
 
-def make_default_adapters(**kwargs) -> dict:
-    """Factory for the four required lane adapters."""
+def make_default_adapters(*, lane_a_max_hold_ms: int | None = None, **kwargs) -> dict:
+    """Factory for the four required lane adapters.
+
+    Lane A may use a separately calibrated time cap while B/C/D retain the
+    shared baseline configuration.
+    """
+    lane_a_kwargs = dict(kwargs)
+    if lane_a_max_hold_ms is not None:
+        lane_a_kwargs["max_hold_ms"] = lane_a_max_hold_ms
     return {
-        "A": LaneAAdapter(**kwargs),
+        "A": LaneAAdapter(**lane_a_kwargs),
         "B": LaneBAdapter(**kwargs),
         "C": LaneCAdapter(**kwargs),
         "D": LaneDAdapter(**kwargs),
