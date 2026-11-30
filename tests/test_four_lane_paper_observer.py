@@ -59,8 +59,13 @@ def test_adapter_failure_fails_closed():
     adapters=adapters_noop()
     adapters["C"]=lambda _: (_ for _ in ()).throw(RuntimeError("failed"))
     observer=make_observer(adapters)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="quarantined"):
         observer.process_transaction({"signature":"s1","received_ms":100},ev(),"s1",1,100)
+    assert observer.poisoned
+    restored = FourLanePaperObserver.from_snapshot(observer.snapshot(), adapters_noop())
+    assert restored.poisoned
+    with pytest.raises(RuntimeError, match="quarantined"):
+        restored.process_transaction({"signature":"s2","received_ms":101},ev(),"s2",2,101)
 
 
 def test_duplicate_signature_does_not_rerun_strategy_callbacks():
