@@ -301,9 +301,10 @@ class Sniper:
                 self.v2_lane.process(tx_summary)  # selected signal-confirmation-execution strategy only.
         # Dispatch the same canonical confirmed transaction to all four isolated
         # paper lanes only when its source data is fresh enough to be actionable.
+        dispatch_received_ms = received_ms
+        dispatch_slot = max(int(slot or 0), self.four_lane_observer.last_slot)
         if feed_is_fresh:
             dispatch_received_ms = max(received_ms, self.four_lane_observer.last_received_ms + 1)
-            dispatch_slot = max(int(slot or 0), self.four_lane_observer.last_slot)
             if dispatch_slot <= 0:
                 raise ValueError("four-lane paper dispatch requires a confirmed positive slot")
             four_lane_result = self.four_lane_observer.process_canonical_transaction(
