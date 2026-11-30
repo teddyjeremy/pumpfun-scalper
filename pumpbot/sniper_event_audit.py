@@ -34,6 +34,9 @@ class EventIntegrityAudit:
         if not isinstance(e.event_index, int) or isinstance(e.event_index, bool) or e.event_index < 0: issues.append("invalid_event_index")
         if not isinstance(e.event_type, str) or not e.event_type: issues.append("missing_event_type")
         elif e.event_type not in ("create", "trade", "complete"): issues.append("invalid_event_type")
+        if not isinstance(e.payload_digest, str): issues.append("invalid_payload_digest")
+        if not isinstance(e.source_endpoint, str): issues.append("invalid_source_endpoint")
+        if e.mint is not None and not isinstance(e.mint, str): issues.append("invalid_mint")
         key=(e.signature,e.event_index)
         previous_digest = self.seen.get(key) if e.signature and isinstance(e.event_index, int) else None
         if previous_digest is not None:
