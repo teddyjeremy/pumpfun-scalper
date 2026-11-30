@@ -77,3 +77,49 @@ def test_duplicate_signature_does_not_rerun_strategy_callbacks():
     duplicate=observer.process_transaction({"signature":"s1","received_ms":101},ev(),"s1",1,101)
     assert duplicate["execution"]["status"]=="duplicate"
     assert calls==["s1"]
+
+
+def test_canonical_dispatch_processes_multiple_mints_once_per_transaction():
+    from types import SimpleNamespace
+
+    seen = {lane: [] for lane in "ABCD"}
+    adapters = {lane: (lambda summary, lane=lane: seen[lane].append(summary["mint"]))
+                for lane in "ABCD"}
+    observer = make_observer(adapters)
+    launches = {
+        mint: SimpleNamespace(created_at=100, creator="creator", quote_mint="SOL", symbol=mint)
+        for mint in ("M1", "M2")
+    }
+    events = [
+        ("trade", {"mint": "M1", "timestamp": 101, "user": "buyer1", "is_buy": True,
+                   "sol_amount": 600000000, "token_amount": 1000000,
+                   "virtual_sol_reserves": 100000000000, "virtual_token_reserves": 1000000000}),
+        ("trade", {"mint": "M2", "timestamp": 101, "user": "buyer2", "is_buy": True,
+                   "sol_amount": 700000000, "token_amount": 1000000,
+                   "virtual_sol_reserves": 120000000000, "virtual_token_reserves": 1000000000}),
+    ]
+
+    result = observer.process_canonical_transaction(events, launches, "multi-mint", 10, 1000)
+
+    assert result["execution"]["status"] == "applied"
+    assert result["summaries_processed"] == 2
+    assert observer.coordinator.applied_transactions == 1
+    assert observer.sequence == 1
+    for lane in "ABCD":
+        assert seen[lane] == ["M1", "M2"]
+
+    duplicate = observer.process_canonical_transaction(events, launches, "multi-mint", 10, 1001)
+    assert duplicate["execution"]["status"] == "duplicate"
+    assert duplicate["summaries_processed"] == 0
+    assert observer.coordinator.applied_transactions == 1
+    for lane in "ABCD":
+        assert seen[lane] == ["M1", "M2"]
+
+
+def test_summary_batch_rejects_mismatched_transaction_signature():
+    observer = make_observer()
+    with pytest.raises(ValueError, match="every summary"):
+        observer.process_transaction(
+            [{"signature": "wrong"}, {"signature": "right"}],
+            ev(), "right", 1, 100
+        )
