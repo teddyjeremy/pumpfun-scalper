@@ -298,3 +298,8 @@ independent provider verification, or an observation-ready state. The existing
 worker can still dispatch slots according to queue-arrival timing. The
 one-hour paper observation remains NOT READY until full worker integration and
 end-to-end acceptance tests pass.
+
+
+## Chronological gap-dispatch gate
+
+Forward recovery now waits for notification-triggered bounded gap discovery before processing the triggering higher slot. If discovery queues earlier produced slots, the higher slot is deferred behind them. If range discovery fails, the range remains a fail-closed barrier and affected later slots are deferred rather than dispatched. This gate is process-local: it does not independently prove chain coverage, survive process restart as a barrier state, or make multi-lane callback application transactional. Manual/supervised reconciliation is required to clear failed ranges.

@@ -74,6 +74,7 @@ class ForwardSlotRecovery:
         self.highest_notified_slot: int | None = None
         self._auto_reconcile_tasks: set[asyncio.Task] = set()
         self._auto_reconcile_ranges: set[tuple[int, int]] = set()
+        self._failed_auto_reconcile_ranges: set[tuple[int, int]] = set()
         self.auto_reconcile_max_range = 1000
 
     def _emit(self, status: str, **fields):
@@ -167,6 +168,34 @@ class ForwardSlotRecovery:
         while True:
             slot = await self.queue.get()
             self.in_flight_slot = slot
+            # Chronological recovery gate: settle gap discovery before dispatching
+            # the later slot that triggered it, and defer while earlier slots wait.
+            pending_discovery = list(self._auto_reconcile_tasks)
+            if pending_discovery:
+                await asyncio.gather(*pending_discovery, return_exceptions=True)
+            blocking_ranges = [
+                (start, end) for start, end in self._failed_auto_reconcile_ranges
+                if start <= slot
+            ]
+            queued_earlier = [
+                queued_slot for queued_slot in list(self.queue._queue)
+                if queued_slot < slot
+            ]
+            if blocking_ranges or queued_earlier:
+                if blocking_ranges:
+                    self._emit("slot_dispatch_blocked_by_failed_gap_discovery",
+                               slot=slot, ranges=blocking_ranges,
+                               action="fail_closed_deferred")
+                else:
+                    self._emit("slot_dispatch_deferred_for_chronological_recovery",
+                               slot=slot, earlier_queued_slots=sorted(queued_earlier))
+                self.overflow_backlog.add(slot)
+                if blocking_ranges and self.coverage:
+                    self.coverage.record(slot, "unresolved")
+                self.pending_slots.discard(slot)
+                self.in_flight_slot = None
+                self.queue.task_done()
+                continue
             try:
                 try:
                     block = await self._fetch(slot)
@@ -313,6 +342,7 @@ class ForwardSlotRecovery:
             "coverage": self.coverage.snapshot() if self.coverage else None,
             "overflow_backlog": sorted(self.overflow_backlog),
             "automatic_reconciliation_pending": sorted(self._auto_reconcile_ranges),
+            "failed_reconciliation_ranges": sorted(self._failed_auto_reconcile_ranges),
         }
 
     def _schedule_auto_reconcile(self, start_slot: int, end_slot: int):
@@ -329,10 +359,11 @@ class ForwardSlotRecovery:
             result = await self.reconcile_range(start_slot, end_slot, max_range=self.auto_reconcile_max_range)
             self._emit("automatic_slot_gap_reconciliation", **result)
         except Exception as exc:
-            # Failed range discovery cannot establish which slots were produced.
+            # Keep the barrier until successful retry; fail closed.
+            self._failed_auto_reconcile_ranges.add((start_slot, end_slot))
             self._emit("automatic_slot_gap_reconciliation_failed", start_slot=start_slot,
                        end_slot=end_slot, error_type=type(exc).__name__, error=str(exc),
-                       action="requires_supervised_range_retry")
+                       action="range_barrier_retained_fail_closed")
         finally:
             self._auto_reconcile_ranges.discard((start_slot, end_slot))
 
@@ -354,6 +385,7 @@ class ForwardSlotRecovery:
         slots = await asyncio.to_thread(
             fetch_confirmed_slots, start_slot, end_slot, self.api_key
         )
+        self._failed_auto_reconcile_ranges.discard((start_slot, end_slot))
         queued, deferred, skipped = 0, 0, 0
         for slot in slots:
             if slot in self.processed_slots or slot in self.pending_slots or slot in self.overflow_backlog:
