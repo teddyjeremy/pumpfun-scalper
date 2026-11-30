@@ -293,3 +293,43 @@ class ForwardSlotRecovery:
             "coverage": self.coverage.snapshot() if self.coverage else None,
             "overflow_backlog": sorted(self.overflow_backlog),
         }
+
+    async def reconcile_range(self, start_slot: int, end_slot: int, *, max_range: int = 1000):
+        """Discover produced slots in a bounded confirmed RPC range and queue them.
+
+        This is an explicit range-reconciliation primitive. Callers must supply a
+        trusted range boundary; it does not infer chain completeness or move a
+        coverage watermark. Discovered slots are queued/deferred for canonical
+        block processing, with duplicate suppression and capacity bounds.
+        """
+        if (isinstance(start_slot, bool) or isinstance(end_slot, bool)
+                or not isinstance(start_slot, int) or not isinstance(end_slot, int)
+                or start_slot <= 0 or end_slot < start_slot):
+            raise ValueError("invalid reconciliation range")
+        if max_range < 1 or end_slot - start_slot + 1 > max_range:
+            raise ValueError("reconciliation range exceeds configured bound")
+        from .slot_order import fetch_confirmed_slots
+        slots = await asyncio.to_thread(
+            fetch_confirmed_slots, start_slot, end_slot, self.api_key
+        )
+        queued, deferred, skipped = 0, 0, 0
+        for slot in slots:
+            if slot in self.processed_slots or slot in self.pending_slots or slot in self.overflow_backlog:
+                skipped += 1
+                continue
+            try:
+                self.queue.put_nowait(slot)
+                self.pending_slots.add(slot)
+                queued += 1
+            except asyncio.QueueFull:
+                self.overflow_backlog.add(slot)
+                if self.coverage and self.coverage.slots.get(slot) != "complete":
+                    self.coverage.record(slot, "unresolved")
+                deferred += 1
+        self._emit("confirmed_slot_range_reconciled", start_slot=start_slot,
+                   end_slot=end_slot, produced_slots=len(slots), queued=queued,
+                   deferred=deferred, skipped=skipped,
+                   caveat="range discovery does not establish full coverage")
+        return {"start_slot": start_slot, "end_slot": end_slot,
+                "produced_slots": slots, "queued": queued,
+                "deferred": deferred, "skipped": skipped}
