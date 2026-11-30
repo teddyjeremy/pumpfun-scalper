@@ -303,3 +303,8 @@ end-to-end acceptance tests pass.
 ## Chronological gap-dispatch gate
 
 Forward recovery now waits for notification-triggered bounded gap discovery before processing the triggering higher slot. If discovery queues earlier produced slots, the higher slot is deferred behind them. If range discovery fails, the range remains a fail-closed barrier and affected later slots are deferred rather than dispatched. This gate is process-local: it does not independently prove chain coverage, survive process restart as a barrier state, or make multi-lane callback application transactional. Manual/supervised reconciliation is required to clear failed ranges.
+
+
+## Persistent failed-discovery barriers
+
+When a coverage journal path is configured, failed automatic slot-range discovery barriers are persisted in that journal and restored at coordinator startup. Successful reconciliation of the exact failed range clears its barrier. The journal remains a research recovery record: it is not an independent provider proof, does not imply every integer slot in a range was produced, and cannot make strategy callbacks transactional. Without a configured coverage journal, barrier persistence is not enabled. Restart acceptance must verify later-slot blocking and supervised reconciliation.
