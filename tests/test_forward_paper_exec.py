@@ -40,3 +40,14 @@ def test_adapter_rejects_bad_wallet_key_and_slot():
     with pytest.raises(ValueError): ForwardPaperExecutionCoordinator({"wrong":VirtualWallet("A",10)})
     adapter=ForwardPaperExecutionCoordinator({"A":VirtualWallet("A",10)})
     with pytest.raises(ValueError): adapter.process_transaction([],"sig",0,1)
+
+
+def test_adapter_validates_all_events_before_mutating_wallets():
+    import pytest
+    wallet=VirtualWallet("A",10)
+    adapter=ForwardPaperExecutionCoordinator({"A":wallet})
+    adapter.submit(Intent("A","M","buy",100,0,1))
+    with pytest.raises(ValueError): adapter.process_transaction([("trade",event()),("bad",None)],"sig",1,100)
+    assert wallet.position is None
+    assert wallet.pending is not None
+    assert adapter.applied_transactions==0
