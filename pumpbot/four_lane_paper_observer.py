@@ -141,6 +141,34 @@ class FourLanePaperObserver:
                 "summaries_processed": len(summaries),
                 "submitted": submitted, "rejected": rejected}
 
+    def timer_tick(self, now_ms: int):
+        """Submit causal time-cap exits without requiring another mint summary."""
+        if isinstance(now_ms, bool) or not isinstance(now_ms, int) or now_ms < 0:
+            raise ValueError("timer timestamp must be a nonnegative integer")
+        self.last_received_ms = max(self.last_received_ms, now_ms)
+        submitted = []
+        for lane in self.REQUIRED_LANES:
+            adapter = self.adapters[lane]
+            wallet = self.coordinator.wallets[lane]
+            if wallet.pending is not None or wallet.position is None:
+                continue
+            mint = wallet.position.get("mint")
+            entry = getattr(adapter, "entries", {}).get(mint)
+            if not entry:
+                continue
+            max_hold_ms = getattr(adapter, "max_hold_ms", None)
+            if not isinstance(max_hold_ms, int) or now_ms - entry.get("entry_ms", now_ms) < max_hold_ms:
+                continue
+            intent = Intent(
+                lane, mint, "sell", now_ms,
+                max(1, int(getattr(adapter, "delay_ms", 1))),
+                0.0, trigger="time_cap_timer",
+                expires_ms=max(1, int(getattr(adapter, "expires_ms", 3000))),
+            )
+            if self.coordinator.submit(intent):
+                submitted.append(asdict(intent))
+        return submitted
+
     @staticmethod
     def _adapter_snapshot(adapter):
         fields = ("lane", "stake", "delay_ms", "expires_ms", "confirm_ms", "take_profit",
