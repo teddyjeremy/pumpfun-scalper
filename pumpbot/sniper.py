@@ -17,7 +17,8 @@ from .confirmation_lane import HighConvictionConfirmationLane
 from .cluster_wallet_guard import ClusterPortfolioWalletGuard
 from .latency_research import LatencyAwareWalletGuard
 from .sniper_event_audit import Envelope, EventIntegrityAudit
-from .forward_recovery import ForwardSlotRecovery\nfrom .paper_lane_state import PaperLaneStateStore, snapshot_lane, restore_lane
+from .forward_recovery import ForwardSlotRecovery
+from .paper_lane_state import PaperLaneStateStore, snapshot_lane, restore_lane
 
 DISCOVERY_SECONDS = int(os.environ.get("SNIPER_DISCOVERY_SECONDS", "3600"))
 TAIL_SECONDS = int(os.environ.get("SNIPER_TAIL_SECONDS", "600"))
@@ -723,7 +724,8 @@ class Sniper:
             if now - p["entry_timestamp"] >= MAX_HOLD_SECONDS and p.get("last_price_sol"):
                 stale = max(0, int(now - p.get("last_price_timestamp", now)))
                 self._close_cluster(mint, p["last_price_sol"], int(now), 0, "timer", "time_cap_timer", stale)
-        self._persist_state()\n
+        self._persist_state()
+
     def _close_baseline_time_cap(self, stale_seconds: int, timestamp: int):
         p = self.position
         if not p:
