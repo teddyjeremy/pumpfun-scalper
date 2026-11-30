@@ -92,6 +92,7 @@ class Sniper:
             stop_loss=STOP_LOSS,
             max_hold_ms=MAX_HOLD_SECONDS * 1000,
             min_buyers=2,
+            lane_a_max_hold_ms=10_000,
         )
         four_wallets = {lane: VirtualWallet(lane, FOUR_LANE_START_WALLET_SOL) for lane in "ABCD"}
         self.four_lane_observer = FourLanePaperObserver(four_adapters, four_wallets)
