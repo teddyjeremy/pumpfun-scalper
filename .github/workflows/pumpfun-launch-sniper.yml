@@ -117,6 +117,28 @@ jobs:
           HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
         run: python -m scripts.sniper_slot_order_reconstruction --data-dir ./data --out ./report
 
+      - name: Export four-lane observer checkpoint and summary
+        if: always()
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, os
+          source = 'data/sniper_lane_state.json'
+          os.makedirs('report', exist_ok=True)
+          if os.path.exists(source):
+              with open(source, encoding='utf8') as f: state=json.load(f)['state']
+              observer=state.get('four_lane_observer')
+              if observer is not None:
+                  with open('report/four_lane_observer_checkpoint.json','w',encoding='utf8') as f: json.dump(observer,f,indent=2,sort_keys=True)
+                  coord=observer.get('coordinator',{})
+                  summary={'schema_version':observer.get('schema_version'),'sequence':observer.get('sequence'), 'last_slot':observer.get('last_slot'),'last_received_ms':observer.get('last_received_ms'),'poisoned':observer.get('poisoned'),'poison_reason':observer.get('poison_reason'),'applied_transactions':coord.get('applied_transactions'),'duplicate_transactions':coord.get('duplicate_transactions'),'conflicts':coord.get('conflicts'),'lanes':{k:{'balance':v.get('balance'),'realized':v.get('realized'),'closed':v.get('closed'),'open_position':v.get('position'),'pending_order':v.get('pending'),'orders':len(v.get('orders',[])),'fills':len(v.get('fills',[]))} for k,v in coord.get('wallets',{}).items()}}
+                  with open('report/four_lane_observer_summary.json','w',encoding='utf8') as f: json.dump(summary,f,indent=2,sort_keys=True)
+              else:
+                  print('No four-lane checkpoint recorded in state file')
+          else:
+              print('Sniper state file not present; observation may have failed before state persistence')
+          PY
+
       - name: Upload sniper observation
         if: always()
         uses: actions/upload-artifact@v4

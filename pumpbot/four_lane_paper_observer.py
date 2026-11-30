@@ -1,9 +1,9 @@
-"""Forward-only bridge contract for four isolated paper strategy adapters.
+"""Forward-only bridge from canonical transaction events to four isolated paper lanes.
 
-Adapters inspect canonical transaction summaries and may emit paper Intent objects.
-Intents emitted for a transaction are submitted *after* that transaction has been
-applied to existing orders, preventing same-event signal/fill look-ahead.
-This module is paper-only and contains no signing or submission code.
+The coordinator consumes each confirmed transaction exactly once. Strategy adapters
+then inspect every per-mint transaction summary from that same transaction. Orders
+created by those summaries cannot fill until a later event because execution is applied
+before adapters run. This module is paper-only and contains no signing/submission code.
 """
 from __future__ import annotations
 
@@ -12,15 +12,16 @@ from typing import Callable, Iterable
 
 from .forward_paper_exec import ForwardPaperExecutionCoordinator
 from .live_exec_sim import Intent, VirtualWallet
+from .transaction_intel import build_transaction_summaries
 
 Adapter = Callable[[dict], Iterable[Intent] | None]
 
 
 class FourLanePaperObserver:
-    """Run four version-pinned signal adapters against one causal event stream."""
+    """Run four version-pinned signal adapters against one causal transaction stream."""
 
     REQUIRED_LANES = ("A", "B", "C", "D")
-    SCHEMA_VERSION = 1
+    SCHEMA_VERSION = 3
 
     def __init__(self, adapters: dict[str, Adapter], wallets: dict[str, VirtualWallet]):
         if set(adapters) != set(self.REQUIRED_LANES) or set(wallets) != set(self.REQUIRED_LANES):
@@ -34,59 +35,122 @@ class FourLanePaperObserver:
         self.sequence = 0
         self.last_slot = 0
         self.last_received_ms = 0
+        self.poisoned = False
+        self.poison_reason = None
 
-    def process_transaction(self, summary: dict, events, signature: str, slot: int, received_ms: int):
-        if not isinstance(summary, dict) or summary.get("signature") != signature:
-            raise ValueError("summary must match transaction signature")
+    def process_canonical_transaction(self, events, launches: dict, signature: str,
+                                      slot: int, received_ms: int):
+        """Build all per-mint summaries and dispatch the source transaction once.
+
+        This is the production integration point for Sniper's canonical decoded
+        event stream. Multiple mints in one Solana transaction are not mistaken for
+        duplicate signatures and do not cause the transaction's events to be replayed.
+        """
+        summaries = build_transaction_summaries(events, launches, signature, slot)
+        for summary in summaries:
+            summary["observation_sequence"] = self.sequence + 1
+            summary["received_ms"] = received_ms
+        return self.process_transaction(summaries, events, signature, slot, received_ms)
+
+    def process_transaction(self, summary, events, signature: str, slot: int, received_ms: int):
+        if self.poisoned:
+            raise RuntimeError(f"observer is quarantined after prior adapter failure: {self.poison_reason}")
+        summaries = [summary] if isinstance(summary, dict) else summary
+        if not isinstance(summaries, (list, tuple)) or any(not isinstance(x, dict) for x in summaries):
+            raise ValueError("summary must be an object or a list of transaction summary objects")
+        if any(item.get("signature") != signature for item in summaries):
+            raise ValueError("every summary must match transaction signature")
         if isinstance(slot, bool) or not isinstance(slot, int) or slot <= 0:
             raise ValueError("slot must be a positive integer")
         if isinstance(received_ms, bool) or not isinstance(received_ms, int) or received_ms < 0:
             raise ValueError("received_ms must be nonnegative")
         if slot < self.last_slot or received_ms < self.last_received_ms:
             raise ValueError("observer refuses nonchronological input")
-        # First resolve any orders that were already pending before this event.
+
+        # Apply the transaction once, regardless of how many mint summaries it contains.
         result = self.coordinator.process_transaction(events, signature, slot, received_ms)
-        # Duplicate/conflicting signatures must never rerun strategy callbacks.
         if result.get("status") != "applied":
             return {"execution": result, "sequence": self.sequence,
-                    "submitted": [], "rejected": []}
+                    "summaries_processed": 0, "submitted": [], "rejected": []}
+
         self.sequence += 1
         self.last_slot, self.last_received_ms = slot, received_ms
         submitted, rejected = [], []
-        # Signals are evaluated only after this event has been consumed by execution.
-        # Therefore an adapter-created intent cannot fill on its signal transaction.
-        for lane in self.REQUIRED_LANES:
-            try:
-                intents = self.adapters[lane](summary)
-            except Exception as exc:
-                # Do not silently continue with a partially functioning lane.
-                raise RuntimeError(f"strategy adapter {lane} failed") from exc
-            if intents is None:
-                continue
-            for intent in intents:
-                if not isinstance(intent, Intent):
-                    raise TypeError(f"adapter {lane} emitted a non-Intent")
-                if intent.lane != lane:
-                    raise ValueError(f"adapter {lane} emitted intent for lane {intent.lane}")
-                if intent.created_ms != received_ms or intent.delay_ms < 1:
-                    raise ValueError("intent must use current receive time and at least 1ms delay")
-                if not self.coordinator.submit(intent):
-                    rejected.append({"lane": lane, "mint": intent.mint, "side": intent.side})
-                else:
-                    submitted.append(asdict(intent))
+        # Evaluate each mint summary after this transaction has been consumed.
+        for item in summaries:
+            for lane in self.REQUIRED_LANES:
+                try:
+                    intents = self.adapters[lane](item)
+                except Exception as exc:
+                    self.poisoned = True
+                    self.poison_reason = f"lane {lane}: {type(exc).__name__}"
+                    raise RuntimeError(f"strategy adapter {lane} failed; observer quarantined") from exc
+                if intents is None:
+                    continue
+                for intent in intents:
+                    try:
+                        if not isinstance(intent, Intent):
+                            raise TypeError(f"adapter {lane} emitted a non-Intent")
+                        if intent.lane != lane:
+                            raise ValueError(f"adapter {lane} emitted intent for lane {intent.lane}")
+                        if intent.created_ms != received_ms or intent.delay_ms < 1:
+                            raise ValueError("intent must use current receive time and at least 1ms delay")
+                    except Exception as exc:
+                        self.poisoned = True
+                        self.poison_reason = f"lane {lane}: {type(exc).__name__}"
+                        raise
+                    if not self.coordinator.submit(intent):
+                        rejected.append({"lane": lane, "mint": intent.mint, "side": intent.side})
+                    else:
+                        submitted.append(asdict(intent))
         return {"execution": result, "sequence": self.sequence,
+                "summaries_processed": len(summaries),
                 "submitted": submitted, "rejected": rejected}
+
+    @staticmethod
+    def _adapter_snapshot(adapter):
+        fields = ("lane", "stake", "delay_ms", "expires_ms", "confirm_ms", "take_profit",
+                  "stop_loss", "max_hold_ms", "min_buyers", "min_buy_sol", "min_move",
+                  "pending", "entries", "locked_wallets", "open_mint")
+        def encode(value):
+            if isinstance(value, set): return {"__set__": sorted(value)}
+            if isinstance(value, dict): return {k: encode(v) for k, v in value.items()}
+            if isinstance(value, (list, tuple)): return [encode(v) for v in value]
+            return value
+        return {k: encode(getattr(adapter, k)) for k in fields if hasattr(adapter, k)}
+
+    @staticmethod
+    def _restore_adapter(adapter, saved):
+        def decode(value):
+            if isinstance(value, dict) and set(value) == {"__set__"}: return set(value["__set__"])
+            if isinstance(value, dict): return {k: decode(v) for k, v in value.items()}
+            if isinstance(value, list): return [decode(v) for v in value]
+            return value
+        allowed = ("lane", "stake", "delay_ms", "expires_ms", "confirm_ms", "take_profit",
+                   "stop_loss", "max_hold_ms", "min_buyers", "min_buy_sol", "min_move",
+                   "pending", "entries", "locked_wallets", "open_mint")
+        if not isinstance(saved, dict) or any(k not in allowed or not hasattr(adapter, k) for k in saved):
+            raise ValueError("adapter checkpoint fields invalid")
+        for k, v in saved.items(): setattr(adapter, k, decode(v))
 
     def snapshot(self):
         return {"schema_version": self.SCHEMA_VERSION, "sequence": self.sequence,
                 "last_slot": self.last_slot, "last_received_ms": self.last_received_ms,
-                "coordinator": self.coordinator.snapshot()}
+                "poisoned": self.poisoned, "poison_reason": self.poison_reason,
+                "coordinator": self.coordinator.snapshot(),
+                "adapters": {k: self._adapter_snapshot(self.adapters[k]) for k in self.REQUIRED_LANES}}
 
     @classmethod
     def from_snapshot(cls, state, adapters: dict[str, Adapter]):
-        expected = {"schema_version", "sequence", "last_slot", "last_received_ms", "coordinator"}
-        if not isinstance(state, dict) or set(state) != expected or state["schema_version"] != cls.SCHEMA_VERSION:
+        expected_v1 = {"schema_version", "sequence", "last_slot", "last_received_ms", "coordinator"}
+        expected_v2 = expected_v1 | {"poisoned", "poison_reason"}
+        expected_v3 = expected_v2 | {"adapters"}
+        if not isinstance(state, dict) or state.get("schema_version") not in (1, 2, cls.SCHEMA_VERSION):
             raise ValueError("invalid observer snapshot")
+        version = state["schema_version"]
+        expected = expected_v1 if version == 1 else (expected_v2 if version == 2 else expected_v3)
+        if set(state) != expected:
+            raise ValueError("invalid observer snapshot fields")
         coordinator = ForwardPaperExecutionCoordinator.from_snapshot(state["coordinator"])
         obj = cls(adapters, coordinator.wallets)
         for name in ("sequence", "last_slot", "last_received_ms"):
@@ -94,4 +158,16 @@ class FourLanePaperObserver:
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError("invalid observer checkpoint")
             setattr(obj, name, value)
+        if version >= 2:
+            if not isinstance(state["poisoned"], bool):
+                raise ValueError("invalid quarantine checkpoint")
+            if state["poisoned"] and not isinstance(state["poison_reason"], str):
+                raise ValueError("quarantine reason missing")
+            obj.poisoned = state["poisoned"]
+            obj.poison_reason = state["poison_reason"]
+        if version == 3:
+            if set(state["adapters"]) != set(cls.REQUIRED_LANES):
+                raise ValueError("adapter checkpoint lane mismatch")
+            for lane in cls.REQUIRED_LANES:
+                cls._restore_adapter(obj.adapters[lane], state["adapters"][lane])
         return obj

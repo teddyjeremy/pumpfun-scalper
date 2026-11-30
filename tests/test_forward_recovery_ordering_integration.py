@@ -95,8 +95,14 @@ def test_failed_gap_barrier_survives_restart_and_blocks_backlog(tmp_path, monkey
                     break
                 await asyncio.sleep(0.01)
             assert (11, 12) in first._failed_auto_reconcile_ranges
-            # Trigger slot 13 remains deferred and is journaled unresolved.
+            # Wait until the triggering slot is actually deferred and persisted.
+            # Range-discovery failure and worker deferral are asynchronous stages.
+            for _ in range(100):
+                if first.coverage and first.coverage.slots.get(13) == "unresolved":
+                    break
+                await asyncio.sleep(0.01)
             assert 13 in first.overflow_backlog or 13 in first.pending_slots
+            assert first.coverage.slots.get(13) == "unresolved"
         finally:
             worker.cancel()
             await asyncio.gather(worker, return_exceptions=True)

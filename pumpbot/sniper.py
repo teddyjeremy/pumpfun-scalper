@@ -19,6 +19,9 @@ from .latency_research import LatencyAwareWalletGuard
 from .sniper_event_audit import Envelope, EventIntegrityAudit
 from .forward_recovery import ForwardSlotRecovery
 from .paper_lane_state import PaperLaneStateStore, snapshot_lane, restore_lane
+from .four_lane_paper_observer import FourLanePaperObserver
+from .four_lane_adapters import make_default_adapters
+from .live_exec_sim import VirtualWallet
 
 DISCOVERY_SECONDS = int(os.environ.get("SNIPER_DISCOVERY_SECONDS", "3600"))
 TAIL_SECONDS = int(os.environ.get("SNIPER_TAIL_SECONDS", "600"))
@@ -71,6 +74,18 @@ class Sniper:
         self.started = time.time()
         self.j = Journal(cfg.data_dir, "sniper")
         self.event_audit = EventIntegrityAudit()
+        # Isolated four-lane paper execution path (causal Intents + virtual wallets).
+        # Runs in parallel with legacy research lanes; never signs or submits.
+        four_adapters = make_default_adapters(
+            stake=STAKE_USD,
+            delay_ms=max(1, int(ENTRY_CONFIRM_SECONDS * 1000 / 10)),
+            take_profit=TAKE_PROFIT,
+            stop_loss=STOP_LOSS,
+            max_hold_ms=MAX_HOLD_SECONDS * 1000,
+            min_buyers=2,
+        )
+        four_wallets = {lane: VirtualWallet(lane, START_WALLET_USD) for lane in "ABCD"}
+        self.four_lane_observer = FourLanePaperObserver(four_adapters, four_wallets)
         self.audit_issue_events = 0
         self.launches: dict[str, Launch] = {}
         self.wallet = START_WALLET_USD
@@ -257,6 +272,28 @@ class Sniper:
             self.v3_lane.process(tx_summary)
             for lane in self.latency_lanes:
                 lane.process(tx_summary)
+        # Four isolated paper lanes: one canonical dispatch, multi-mint summaries, fail-closed.
+        try:
+            four_result = self.four_lane_observer.process_canonical_transaction(
+                events, self.launches, signature, slot or 0, received_ms
+            )
+            if four_result.get("submitted") or four_result.get("execution", {}).get("status") == "applied":
+                self.j.write("sniper_four_lane_dispatch", {
+                    "signature": signature, "slot": slot, "received_ms": received_ms,
+                    "sequence": four_result.get("sequence"),
+                    "summaries_processed": four_result.get("summaries_processed"),
+                    "submitted": four_result.get("submitted"),
+                    "rejected": four_result.get("rejected"),
+                    "execution_status": four_result.get("execution", {}).get("status"),
+                })
+        except (RuntimeError, ValueError) as exc:
+            self.j.write("sniper_four_lane_quarantine", {
+                "signature": signature, "slot": slot, "error": str(exc),
+                "poisoned": getattr(self.four_lane_observer, "poisoned", False),
+                "poison_reason": getattr(self.four_lane_observer, "poison_reason", None),
+            })
+            if getattr(self.four_lane_observer, "poisoned", False):
+                self.j.log(f"four-lane observer quarantined: {exc}")
         self._persist_state()
 
 
@@ -280,6 +317,7 @@ class Sniper:
             "launches": {k: asdict(v) for k,v in self.launches.items()},
             "stats": self.stats, "transaction_sequence": self.transaction_sequence,
             "lanes": self._lane_snapshot(),
+            "four_lane_observer": self.four_lane_observer.snapshot(),
         }
         self.state_store.save(state)
 
@@ -289,7 +327,8 @@ class Sniper:
         required = {"wallet","open_mint","position","shadow_pending","shadow_positions",
                     "cluster_pending","cluster_positions","cluster_portfolio_pending",
                     "cluster_portfolio_position","launches","stats","transaction_sequence","lanes"}
-        if set(state) != required: raise RuntimeError("paper lane snapshot fields mismatch")
+        if not required.issubset(state): raise RuntimeError("paper lane snapshot fields mismatch")
+        # Restore legacy state and the isolated four-lane observer if available.
         self.wallet=state["wallet"]
         self.open_mint=state["open_mint"]
         self.position=state["position"]
@@ -307,6 +346,8 @@ class Sniper:
         restore_lane(self.tx_lane,lanes["transaction_lane"])
         restore_lane(self.v2_lane,lanes["v2_lane"])
         restore_lane(self.v3_lane,lanes["v3_lane"])
+        if "four_lane_observer" in state:
+            self.four_lane_observer = FourLanePaperObserver.from_snapshot(state["four_lane_observer"], self.four_lane_observer.adapters)
         self.j.log("Restored paper lane state snapshot; event replay across partial callback boundaries remains quarantined by dispatch ledger.")
 
     def _trade_launch(self, c: Launch, ev: dict, signature: str, price: float, t: int):
@@ -808,6 +849,8 @@ class Sniper:
             await asyncio.gather(recovery_task, return_exceptions=True)
             recovery_report = await recovery.stop()
             self.j.write("sniper_forward_recovery_shutdown", recovery_report)
+            # Persist final observer and lane state after recovery has stopped.
+            self._persist_state()
             self.j.status({
                 "strategy": "pumpfun_launch_sniper_v1", "mode": "paper", "wallet_usd": round(self.wallet, 6),
                 "stats": self.stats, "shutdown": True, "launches_tracked": len(self.launches),

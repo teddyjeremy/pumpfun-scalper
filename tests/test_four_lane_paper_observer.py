@@ -59,8 +59,13 @@ def test_adapter_failure_fails_closed():
     adapters=adapters_noop()
     adapters["C"]=lambda _: (_ for _ in ()).throw(RuntimeError("failed"))
     observer=make_observer(adapters)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="quarantined"):
         observer.process_transaction({"signature":"s1","received_ms":100},ev(),"s1",1,100)
+    assert observer.poisoned
+    restored = FourLanePaperObserver.from_snapshot(observer.snapshot(), adapters_noop())
+    assert restored.poisoned
+    with pytest.raises(RuntimeError, match="quarantined"):
+        restored.process_transaction({"signature":"s2","received_ms":101},ev(),"s2",2,101)
 
 
 def test_duplicate_signature_does_not_rerun_strategy_callbacks():
@@ -72,3 +77,117 @@ def test_duplicate_signature_does_not_rerun_strategy_callbacks():
     duplicate=observer.process_transaction({"signature":"s1","received_ms":101},ev(),"s1",1,101)
     assert duplicate["execution"]["status"]=="duplicate"
     assert calls==["s1"]
+
+
+def test_canonical_dispatch_processes_multiple_mints_once_per_transaction():
+    from types import SimpleNamespace
+
+    seen = {lane: [] for lane in "ABCD"}
+    adapters = {lane: (lambda summary, lane=lane: seen[lane].append(summary["mint"]))
+                for lane in "ABCD"}
+    observer = make_observer(adapters)
+    launches = {
+        mint: SimpleNamespace(created_at=100, creator="creator", quote_mint="SOL", symbol=mint)
+        for mint in ("M1", "M2")
+    }
+    events = [
+        ("trade", {"mint": "M1", "timestamp": 101, "user": "buyer1", "is_buy": True,
+                   "sol_amount": 600000000, "token_amount": 1000000,
+                   "virtual_sol_reserves": 100000000000, "virtual_token_reserves": 1000000000}),
+        ("trade", {"mint": "M2", "timestamp": 101, "user": "buyer2", "is_buy": True,
+                   "sol_amount": 700000000, "token_amount": 1000000,
+                   "virtual_sol_reserves": 120000000000, "virtual_token_reserves": 1000000000}),
+    ]
+
+    result = observer.process_canonical_transaction(events, launches, "multi-mint", 10, 1000)
+
+    assert result["execution"]["status"] == "applied"
+    assert result["summaries_processed"] == 2
+    assert observer.coordinator.applied_transactions == 1
+    assert observer.sequence == 1
+    for lane in "ABCD":
+        assert seen[lane] == ["M1", "M2"]
+
+    duplicate = observer.process_canonical_transaction(events, launches, "multi-mint", 10, 1001)
+    assert duplicate["execution"]["status"] == "duplicate"
+    assert duplicate["summaries_processed"] == 0
+    assert observer.coordinator.applied_transactions == 1
+    for lane in "ABCD":
+        assert seen[lane] == ["M1", "M2"]
+
+
+def test_summary_batch_rejects_mismatched_transaction_signature():
+    observer = make_observer()
+    with pytest.raises(ValueError, match="every summary"):
+        observer.process_transaction(
+            [{"signature": "wrong"}, {"signature": "right"}],
+            ev(), "right", 1, 100
+        )
+
+
+def test_default_adapters_emit_on_multi_buyer_and_isolate_lanes():
+    from pumpbot.four_lane_adapters import make_default_adapters
+    from types import SimpleNamespace
+
+    adapters = make_default_adapters(stake=1.0, delay_ms=10, min_buyers=2)
+    observer = make_observer(adapters)
+    launches = {
+        "M1": SimpleNamespace(created_at=100, creator="creator", quote_mint="SOL", symbol="M1"),
+    }
+    events_single = [
+        ("trade", {"mint": "M1", "timestamp": 101, "user": "buyer1", "is_buy": True,
+                   "sol_amount": 600000000, "token_amount": 1000000,
+                   "virtual_sol_reserves": 100000000000, "virtual_token_reserves": 1000000000}),
+    ]
+    r1 = observer.process_canonical_transaction(events_single, launches, "sig-single", 10, 1000)
+    assert r1["submitted"] == []
+    assert observer.sequence == 1
+
+    events_multi = [
+        ("trade", {"mint": "M1", "timestamp": 105, "user": "buyer1", "is_buy": True,
+                   "sol_amount": 600000000, "token_amount": 1000000,
+                   "virtual_sol_reserves": 110000000000, "virtual_token_reserves": 900000000}),
+        ("trade", {"mint": "M1", "timestamp": 105, "user": "buyer2", "is_buy": True,
+                   "sol_amount": 700000000, "token_amount": 1000000,
+                   "virtual_sol_reserves": 120000000000, "virtual_token_reserves": 800000000}),
+    ]
+    r2 = observer.process_canonical_transaction(events_multi, launches, "sig-multi", 11, 1100)
+    lanes_submitted = {s["lane"] for s in r2["submitted"]}
+    assert "A" in lanes_submitted or "B" in lanes_submitted or "D" in lanes_submitted
+    for lane in "ABCD":
+        assert observer.coordinator.wallets[lane].position is None
+
+
+def test_adapters_factory_has_exact_four_lanes():
+    from pumpbot.four_lane_adapters import make_default_adapters
+    ads = make_default_adapters()
+    assert set(ads) == {"A", "B", "C", "D"}
+    for a in ads.values():
+        assert callable(a)
+
+
+def test_adapter_state_snapshot_restores_pending_sets_and_portfolio_entry():
+    from pumpbot.four_lane_adapters import make_default_adapters
+    adapters = make_default_adapters()
+    adapters["A"].pending["M"] = {"signal_ms": 10, "signal_wallet": "w", "buyers": {"w", "w2"}}
+    adapters["A"].entries["M"] = {"entry_price": 2.0, "entry_ms": 10, "signal_wallet": "w", "signature": "s"}
+    adapters["A"].open_mint = "M"
+    adapters["D"].locked_wallets.add("bad-wallet")
+    observer = make_observer(adapters)
+    restored = FourLanePaperObserver.from_snapshot(observer.snapshot(), make_default_adapters())
+    a = restored.adapters["A"]
+    d = restored.adapters["D"]
+    assert a.pending["M"]["buyers"] == {"w", "w2"}
+    assert a.entries["M"]["entry_price"] == 2.0
+    assert a.open_mint == "M"
+    assert "bad-wallet" in d.locked_wallets
+
+
+def test_adapter_checkpoint_schema_v3_is_required_for_adapter_restore():
+    from pumpbot.four_lane_adapters import make_default_adapters
+    observer = make_observer(make_default_adapters())
+    snapshot = observer.snapshot()
+    assert snapshot["schema_version"] == 3
+    assert set(snapshot["adapters"]) == set("ABCD")
+    restored = FourLanePaperObserver.from_snapshot(snapshot, make_default_adapters())
+    assert restored.sequence == observer.sequence
