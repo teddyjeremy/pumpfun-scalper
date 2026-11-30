@@ -860,6 +860,18 @@ class Sniper:
                 "latency_lane_locked_wallet_counts": {
                     lane.prefix: len(lane.locked_wallets) for lane in self.latency_lanes
                 },
+                "four_lane_observer_at_shutdown": {
+                    "sequence": self.four_lane_observer.sequence,
+                    "last_slot": self.four_lane_observer.last_slot,
+                    "last_received_ms": self.four_lane_observer.last_received_ms,
+                    "applied_transactions": self.four_lane_observer.coordinator.applied_transactions,
+                    "duplicate_transactions": self.four_lane_observer.coordinator.duplicate_transactions,
+                    "conflicts": self.four_lane_observer.coordinator.conflicts,
+                    "lanes": {
+                        lane: self.four_lane_observer.coordinator.wallets[lane].summary()
+                        for lane in self.four_lane_observer.REQUIRED_LANES
+                    },
+                },
                 "transaction_lane_position_at_shutdown": self.tx_lane.position,
                 "transaction_lane_pending_count_at_shutdown": len(self.tx_lane.pending),
                 "high_conviction_position_at_shutdown": self.v2_lane.position,
