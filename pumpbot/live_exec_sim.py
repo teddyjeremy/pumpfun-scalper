@@ -47,7 +47,16 @@ class VirtualWallet:
         if self.pending or (intent.side=="buy" and self.position) or (intent.side=="sell" and not self.position):
             return False
         self.pending=intent
+        self.orders.append({**asdict(intent), "status":"pending", "submitted_ms":intent.created_ms})
         return True
+
+    def _resolve_order(self, status: str, *, resolved_ms: int | None=None, reason: str=""):
+        if not self.orders or self.orders[-1].get("status") != "pending":
+            raise RuntimeError("pending order ledger record missing")
+        record=self.orders[-1]
+        record["status"]=status
+        if resolved_ms is not None: record["resolved_ms"]=resolved_ms
+        if reason: record["reason"]=reason
 
     def event(self, ev: dict, received_ms: int, slot: int, signature: str=""):
         i=self.pending
@@ -55,6 +64,7 @@ class VirtualWallet:
         deadline=i.created_ms+i.delay_ms+i.expires_ms
         if received_ms>deadline:
             self.pending=None
+            self._resolve_order("expired", resolved_ms=received_ms, reason="order_window_elapsed")
             return {"status":"expired","reason":"order_window_elapsed"}
         if received_ms<i.created_ms+i.delay_ms: return None
         q=float(ev.get("quote_reserves") or ev.get("virtual_sol_reserves") or 0)
@@ -63,12 +73,13 @@ class VirtualWallet:
         fee_bps=max(0.0,float(ev.get("fee_bps",0))+float(ev.get("creator_fee_bps",0)))
         if not math.isfinite(fee_bps) or fee_bps>=10000:
             self.pending=None
+            self._resolve_order("rejected", resolved_ms=received_ms, reason="invalid_fee_rate")
             return {"status":"rejected","reason":"invalid_fee_rate"}
         fee=fee_bps/10000
         if i.side=="buy":
             spend=i.amount_quote
             if spend<=0 or spend+self.gas_quote>self.balance:
-                self.pending=None; return {"status":"rejected","reason":"insufficient_virtual_balance"}
+                self.pending=None; self._resolve_order("rejected", resolved_ms=received_ms, reason="insufficient_virtual_balance"); return {"status":"rejected","reason":"insufficient_virtual_balance"}
             net_input=spend*(1-fee)
             tokens=t*net_input/(q+net_input)
             if tokens<=0: return None
@@ -78,7 +89,7 @@ class VirtualWallet:
         else:
             pos=self.position
             if not pos or pos["mint"]!=i.mint:
-                self.pending=None; return {"status":"rejected","reason":"position_mismatch"}
+                self.pending=None; self._resolve_order("rejected", resolved_ms=received_ms, reason="position_mismatch"); return {"status":"rejected","reason":"position_mismatch"}
             tokens=pos["tokens"]
             gross=q*tokens/(t+tokens)
             fee_quote=gross*fee
@@ -91,6 +102,7 @@ class VirtualWallet:
         record=asdict(f)
         if i.side=="sell": record["pnl_quote"]=pnl
         self.fills.append(record); self.pending=None
+        self._resolve_order("filled", resolved_ms=received_ms)
         return record
 
     def snapshot(self):
@@ -117,6 +129,9 @@ class VirtualWallet:
     def from_snapshot(cls, state: dict):
         if not isinstance(state, dict) or state.get("schema_version") != 1:
             raise ValueError("unsupported wallet snapshot schema")
+        expected={"schema_version","lane","initial","balance","gas_quote","position","orders","fills","realized","closed","pending"}
+        if set(state) != expected:
+            raise ValueError("wallet snapshot fields mismatch")
         lane = state.get("lane")
         if not isinstance(lane, str) or not lane.strip():
             raise ValueError("invalid lane in wallet snapshot")
@@ -133,6 +148,8 @@ class VirtualWallet:
             raise ValueError("invalid order/fill history in wallet snapshot")
         if any(not isinstance(x, dict) for x in orders + fills):
             raise ValueError("order/fill records must be objects")
+        if any(x.get("status") not in ("pending","filled","expired","rejected","cancelled") for x in orders):
+            raise ValueError("invalid order state in wallet snapshot")
         position = state.get("position")
         if position is not None:
             if not isinstance(position, dict) or not isinstance(position.get("mint"), str):
@@ -144,6 +161,8 @@ class VirtualWallet:
             if position["tokens"] <= 0 or position["cost"] < 0 or position["entry_price"] <= 0:
                 raise ValueError("invalid position values")
         pending = state.get("pending")
+        if sum(x.get("status")=="pending" for x in orders) != int(pending is not None):
+            raise ValueError("pending order ledger/snapshot mismatch")
         if pending is not None:
             if not isinstance(pending, dict):
                 raise ValueError("invalid pending intent snapshot")
