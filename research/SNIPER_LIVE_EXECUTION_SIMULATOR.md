@@ -236,3 +236,11 @@ PR #87 (`6ddc62baea6d633f7bf408968088486ba10f4a4f`) still passes its prior Pytho
 ## Produced-slot range discovery increment (2026-11-29)
 
 Added a bounded `getBlocks` confirmed-commitment helper that validates inclusive bounds, API result shape, integer slot values, duplicate entries and ordering. Focused tests exercise unordered results, duplicate rejection and invalid bounds. This is a prerequisite for gap reconciliation, not a continuity guarantee: the forward coordinator does not yet invoke range discovery automatically, persist a coverage watermark, or safely reconcile partial lane application. Paper observation remains NOT READY.
+
+
+## Crash-safe coverage journal increment (2026-11-30)
+
+- Added a schema-validated durable slot-coverage journal using atomic temp-file replacement and fsync, with monotonic contiguous watermark recomputation and explicit unresolved/quarantined states.
+- Journal rejects invalid entries, corruption, downgrade of completed slots, and implicit promotion of quarantined slots. Missing slots block watermark advancement.
+- Focused tests cover persistence/reload, contiguous boundaries, unresolved/quarantine blocking, gaps, and corrupt-state fail-closed behavior.
+- This journal is a standalone primitive at this stage and is **not yet wired into ForwardSlotRecovery**. It is not proof of chain completeness, and a baseline boundary must be established by the reconciliation coordinator. Lane callback application is not atomic. Observation remains NOT READY.
