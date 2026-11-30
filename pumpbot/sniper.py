@@ -316,7 +316,7 @@ class Sniper:
             "cluster_portfolio_position": self.cluster_portfolio_position,
             "launches": {k: asdict(v) for k,v in self.launches.items()},
             "stats": self.stats, "transaction_sequence": self.transaction_sequence,
-            "lanes": self._lane_snapshot(),
+            "lanes": self._lane_snapshot(),\n            "four_lane_observer": self.four_lane_observer.snapshot(),
         }
         self.state_store.save(state)
 
@@ -327,7 +327,7 @@ class Sniper:
                     "cluster_pending","cluster_positions","cluster_portfolio_pending",
                     "cluster_portfolio_position","launches","stats","transaction_sequence","lanes"}
         if set(state) != required: raise RuntimeError("paper lane snapshot fields mismatch")
-        self.wallet=state["wallet"]
+        # Older checkpoints may predate the four-lane observer journal.\n        self.wallet=state["wallet"]
         self.open_mint=state["open_mint"]
         self.position=state["position"]
         for attr in ("shadow_pending","shadow_positions","cluster_pending","cluster_positions",
