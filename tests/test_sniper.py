@@ -620,3 +620,16 @@ def test_wallet_guard_does_not_lock_a_wallet_after_a_winning_trade(tmp_path):
     bot.on_events([trade_event(1003, buy=False, price_mult=1.25, user=BUYER2)], "wallet-tp", 4, bot.started + 3)
     assert bot.cluster_wallet_guard.position is None
     assert BUYER not in bot.cluster_wallet_guard.locked_wallets
+
+
+def test_sniper_reloads_launch_and_baseline_pending_state(tmp_path):
+    cfg = Config(mode="paper", data_dir=str(tmp_path))
+    bot = Sniper(cfg)
+    bot.on_events([create_event()], "create-sig", 1, bot.started)
+    bot.on_events([trade_event(1001)], "signal-sig", 2, bot.started + 1)
+    restored = Sniper(cfg)
+    assert MINT in restored.launches
+    assert restored.launches[MINT].create_signature == "create-sig"
+    assert restored.launches[MINT].first_buy_signature == "signal-sig"
+    assert restored.launches[MINT].entry_pending is True
+    assert restored.stats["first_buy_signals"] == 1

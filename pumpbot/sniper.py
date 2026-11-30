@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, asdict
 
 from .config import Config
 from .events import SOL
@@ -18,6 +18,7 @@ from .cluster_wallet_guard import ClusterPortfolioWalletGuard
 from .latency_research import LatencyAwareWalletGuard
 from .sniper_event_audit import Envelope, EventIntegrityAudit
 from .forward_recovery import ForwardSlotRecovery
+from .paper_lane_state import PaperLaneStateStore, snapshot_lane, restore_lane
 
 DISCOVERY_SECONDS = int(os.environ.get("SNIPER_DISCOVERY_SECONDS", "3600"))
 TAIL_SECONDS = int(os.environ.get("SNIPER_TAIL_SECONDS", "600"))
@@ -141,6 +142,8 @@ class Sniper:
             "entries_expired": 0, "exits": 0, "wins": 0, "losses": 0,
             "skips": {},
         }
+        self.state_store = PaperLaneStateStore(os.path.join(cfg.data_dir, "sniper_lane_state.json"))
+        self._restore_state()
 
     @staticmethod
     def spot_sol(ev: dict) -> float:
@@ -254,6 +257,57 @@ class Sniper:
             self.v3_lane.process(tx_summary)
             for lane in self.latency_lanes:
                 lane.process(tx_summary)
+        self._persist_state()
+
+
+    def _lane_snapshot(self):
+        return {
+            "cluster_wallet_guard": snapshot_lane(self.cluster_wallet_guard),
+            "latency_lanes": [snapshot_lane(x) for x in self.latency_lanes],
+            "transaction_lane": snapshot_lane(self.tx_lane),
+            "v2_lane": snapshot_lane(self.v2_lane),
+            "v3_lane": snapshot_lane(self.v3_lane),
+        }
+
+    def _persist_state(self):
+        state = {
+            "wallet": self.wallet, "open_mint": self.open_mint,
+            "position": self.position, "shadow_pending": self.shadow_pending,
+            "shadow_positions": self.shadow_positions,
+            "cluster_pending": self.cluster_pending, "cluster_positions": self.cluster_positions,
+            "cluster_portfolio_pending": self.cluster_portfolio_pending,
+            "cluster_portfolio_position": self.cluster_portfolio_position,
+            "launches": {k: asdict(v) for k,v in self.launches.items()},
+            "stats": self.stats, "transaction_sequence": self.transaction_sequence,
+            "lanes": self._lane_snapshot(),
+        }
+        self.state_store.save(state)
+
+    def _restore_state(self):
+        state = self.state_store.load()
+        if state is None: return
+        required = {"wallet","open_mint","position","shadow_pending","shadow_positions",
+                    "cluster_pending","cluster_positions","cluster_portfolio_pending",
+                    "cluster_portfolio_position","launches","stats","transaction_sequence","lanes"}
+        if set(state) != required: raise RuntimeError("paper lane snapshot fields mismatch")
+        self.wallet=state["wallet"]
+        self.open_mint=state["open_mint"]
+        self.position=state["position"]
+        for attr in ("shadow_pending","shadow_positions","cluster_pending","cluster_positions",
+                     "cluster_portfolio_pending"):
+            setattr(self,attr,state[attr])
+        self.cluster_portfolio_position=state["cluster_portfolio_position"]
+        self.launches={k:Launch(**v) for k,v in state["launches"].items()}
+        self.stats=state["stats"]
+        self.transaction_sequence=state["transaction_sequence"]
+        lanes=state["lanes"]
+        restore_lane(self.cluster_wallet_guard,lanes["cluster_wallet_guard"])
+        if len(lanes["latency_lanes"]) != len(self.latency_lanes): raise RuntimeError("latency lane snapshot mismatch")
+        for lane,saved in zip(self.latency_lanes,lanes["latency_lanes"]): restore_lane(lane,saved)
+        restore_lane(self.tx_lane,lanes["transaction_lane"])
+        restore_lane(self.v2_lane,lanes["v2_lane"])
+        restore_lane(self.v3_lane,lanes["v3_lane"])
+        self.j.log("Restored paper lane state snapshot; event replay across partial callback boundaries remains quarantined by dispatch ledger.")
 
     def _trade_launch(self, c: Launch, ev: dict, signature: str, price: float, t: int):
         side_buy = bool(ev.get("is_buy"))
@@ -670,6 +724,7 @@ class Sniper:
             if now - p["entry_timestamp"] >= MAX_HOLD_SECONDS and p.get("last_price_sol"):
                 stale = max(0, int(now - p.get("last_price_timestamp", now)))
                 self._close_cluster(mint, p["last_price_sol"], int(now), 0, "timer", "time_cap_timer", stale)
+        self._persist_state()
 
     def _close_baseline_time_cap(self, stale_seconds: int, timestamp: int):
         p = self.position
