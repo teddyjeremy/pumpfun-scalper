@@ -200,11 +200,91 @@ def test_default_multi_buyer_lanes_require_positive_flow_volume_and_no_creator_s
             "first_buyer_wallet":"w1", "buyer_wallets":["w1","w2"],
             "buy_sol":1.0, "net_buy_sol":0.8, "creator_sell":False,
             "final_price_sol":1e-8}
-    for lane in ("A", "B", "D"):
+    for lane in ("B", "D"):
         assert list(adapters[lane]({**base, "net_buy_sol":0.0}) or []) == []
         assert list(adapters[lane]({**base, "buy_sol":0.1}) or []) == []
         assert list(adapters[lane]({**base, "creator_sell":True}) or []) == []
         assert len(list(adapters[lane](base) or [])) == 1
+
+
+def test_lane_a_rolling_flow_aggregates_distinct_buyers_across_transactions():
+    from pumpbot.four_lane_adapters import LaneAAdapter
+
+    lane = LaneAAdapter(stake=0.01, delay_ms=10)
+    def tx(sig, received, buyer, first_price, final_price, **extra):
+        row = {
+            "mint":"M", "signature":sig, "received_ms":received, "t_plus":10,
+            "buyer_wallets":[buyer], "first_buyer_wallet":buyer,
+            "buy_sol":0.04, "sell_sol":0.0, "net_buy_sol":0.04,
+            "creator_buy":False, "creator_sell":False,
+            "first_event_price_sol":first_price, "final_price_sol":final_price,
+        }
+        row.update(extra)
+        return row
+
+    assert lane(tx("s1", 1000, "w1", 1.00e-8, 1.02e-8)) is None
+    assert lane(tx("s2", 1200, "w2", 1.03e-8, 1.06e-8)) is None
+    intents = list(lane(tx("s3", 1500, "w3", 1.08e-8, 1.10e-8)) or [])
+
+    assert len(intents) == 1
+    assert intents[0].lane == "A"
+    assert intents[0].side == "buy"
+    assert intents[0].trigger == "rolling_flow_1s_3buyers_8to15pct"
+    state = lane.pending["M"]
+    assert state["buy_pending"] is True
+    assert state["last_signal"]["unique_buyers"] == 3
+    assert state["last_signal"]["window_transactions"] == 3
+
+
+def test_lane_a_rolling_flow_fails_closed_on_creator_activity_sell_pressure_and_age():
+    from pumpbot.four_lane_adapters import LaneAAdapter
+
+    def feed(lane, last_overrides=None, t_plus=10):
+        rows = [
+            {"mint":"M","signature":"s1","received_ms":1000,"t_plus":10,"buyer_wallets":["w1"],
+             "buy_sol":0.04,"sell_sol":0.0,"net_buy_sol":0.04,"creator_buy":False,"creator_sell":False,
+             "first_event_price_sol":1e-8,"final_price_sol":1.02e-8},
+            {"mint":"M","signature":"s2","received_ms":1200,"t_plus":10,"buyer_wallets":["w2"],
+             "buy_sol":0.04,"sell_sol":0.0,"net_buy_sol":0.04,"creator_buy":False,"creator_sell":False,
+             "first_event_price_sol":1.03e-8,"final_price_sol":1.06e-8},
+            {"mint":"M","signature":"s3","received_ms":1500,"t_plus":t_plus,"buyer_wallets":["w3"],
+             "buy_sol":0.04,"sell_sol":0.0,"net_buy_sol":0.04,"creator_buy":False,"creator_sell":False,
+             "first_event_price_sol":1.08e-8,"final_price_sol":1.10e-8},
+        ]
+        if last_overrides:
+            rows[-1].update(last_overrides)
+        return [lane(row) for row in rows]
+
+    lane = LaneAAdapter()
+    assert feed(lane, {"creator_buy":True})[-1] is None
+    lane = LaneAAdapter()
+    assert feed(lane, {"creator_sell":True})[-1] is None
+    lane = LaneAAdapter()
+    assert feed(lane, {"sell_sol":0.02,"net_buy_sol":0.02})[-1] is None
+    lane = LaneAAdapter()
+    assert feed(lane, {"final_price_sol":1.20e-8})[-1] is None
+    lane = LaneAAdapter()
+    assert feed(lane, t_plus=31)[-1] is None
+
+
+def test_lane_a_rolling_window_expires_old_buyers_and_respects_reentry_cooldown():
+    from pumpbot.four_lane_adapters import LaneAAdapter
+
+    lane = LaneAAdapter()
+    def row(sig, received, buyer, t_plus=10):
+        return {"mint":"M","signature":sig,"received_ms":received,"t_plus":t_plus,
+                "buyer_wallets":[buyer],"buy_sol":0.04,"sell_sol":0.0,"net_buy_sol":0.04,
+                "creator_buy":False,"creator_sell":False,
+                "first_event_price_sol":1e-8,"final_price_sol":1.10e-8}
+    assert lane(row("old",1000,"w1")) is None
+    assert lane(row("new1",2200,"w2")) is None
+    assert lane(row("new2",2300,"w3")) is None
+    assert lane.pending["M"]["last_signal"] if "last_signal" in lane.pending["M"] else True
+    lane = LaneAAdapter()
+    lane.pending["M"] = {"window":[],"last_trade_ms":1000,"buy_pending":False}
+    assert lane(row("s1",2000,"w1")) is None
+    assert lane(row("s2",2200,"w2")) is None
+    assert lane(row("s3",2300,"w3")) is None
 
 
 def test_lane_c_missing_intra_transaction_move_fails_closed():
