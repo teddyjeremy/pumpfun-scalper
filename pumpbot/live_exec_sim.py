@@ -105,6 +105,18 @@ class VirtualWallet:
         self._resolve_order("filled", resolved_ms=received_ms)
         return record
 
+    def expire_pending(self, now_ms: int):
+        """Expire an order on the timer even when its mint receives no more events."""
+        if isinstance(now_ms, bool) or not isinstance(now_ms, int) or now_ms < 0:
+            raise ValueError("expiry timestamp must be a nonnegative integer")
+        intent = self.pending
+        if intent is None or now_ms <= intent.created_ms + intent.delay_ms + intent.expires_ms:
+            return None
+        self.pending = None
+        self._resolve_order("expired", resolved_ms=now_ms, reason="order_window_elapsed")
+        return {"status":"expired","lane":intent.lane,"mint":intent.mint,
+                "side":intent.side,"reason":"order_window_elapsed"}
+
     def snapshot(self):
         """Serializable complete wallet state for restart-safe paper sessions."""
         return {
