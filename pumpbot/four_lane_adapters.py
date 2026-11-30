@@ -50,6 +50,7 @@ class _BaseMultiBuyer:
         stop_loss: float = DEFAULT_STOP_LOSS,
         max_hold_ms: int = DEFAULT_MAX_HOLD_MS,
         min_buyers: int = DEFAULT_MIN_BUYERS,
+        min_buy_sol: float = DEFAULT_MIN_BUY_SOL,
     ):
         self.lane = lane
         self.stake = stake
@@ -60,6 +61,7 @@ class _BaseMultiBuyer:
         self.stop_loss = stop_loss
         self.max_hold_ms = max_hold_ms
         self.min_buyers = min_buyers
+        self.min_buy_sol = min_buy_sol
         self.pending: dict[str, dict] = {}  # mint -> signal state
         self.entries: dict[str, dict] = {}  # mint -> entry record (for exits)
         self.locked_wallets: set[str] = set()
@@ -129,7 +131,10 @@ class LaneAAdapter(_BaseMultiBuyer):
             return None  # portfolio constraint
 
         buyers = summary.get("buyer_count") or 0
-        if buyers < self.min_buyers:
+        if (buyers < self.min_buyers or
+            (summary.get("buy_sol") or 0.0) < self.min_buy_sol or
+            (summary.get("net_buy_sol") or 0.0) <= 0 or
+            bool(summary.get("creator_sell"))):
             # Start or refresh pending signal
             if buyers >= 1 and summary.get("first_buyer_wallet"):
                 self.pending[mint] = {
@@ -178,7 +183,10 @@ class LaneBAdapter(_BaseMultiBuyer):
             return None
 
         buyers = summary.get("buyer_count") or 0
-        if buyers < self.min_buyers:
+        if (buyers < self.min_buyers or
+            (summary.get("buy_sol") or 0.0) < self.min_buy_sol or
+            (summary.get("net_buy_sol") or 0.0) <= 0 or
+            bool(summary.get("creator_sell"))):
             if buyers >= 1 and summary.get("first_buyer_wallet"):
                 self.pending[mint] = {
                     "signal_ms": summary["received_ms"],
@@ -272,7 +280,7 @@ class LaneCAdapter:
         buyers = summary.get("buyer_count") or 0
         buy_sol = summary.get("buy_sol") or 0.0
         net = summary.get("net_buy_sol") or 0.0
-        move = summary.get("intra_transaction_price_move") or 0.0
+        move = summary.get("intra_transaction_price_move")
         creator_sell = summary.get("creator_sell")
 
         # Signal: first multi-buyer with positive flow
@@ -299,7 +307,8 @@ class LaneCAdapter:
             and buy_sol >= self.min_buy_sol
             and net > 0
             and not creator_sell
-            and (move is None or move >= self.min_move)
+            and move is not None
+            and move >= self.min_move
         ):
             self.pending.pop(mint, None)
             self.entries[mint] = {
