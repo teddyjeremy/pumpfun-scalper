@@ -244,3 +244,12 @@ Added a bounded `getBlocks` confirmed-commitment helper that validates inclusive
 - Journal rejects invalid entries, corruption, downgrade of completed slots, and implicit promotion of quarantined slots. Missing slots block watermark advancement.
 - Focused tests cover persistence/reload, contiguous boundaries, unresolved/quarantine blocking, gaps, and corrupt-state fail-closed behavior.
 - This journal is a standalone primitive at this stage and is **not yet wired into ForwardSlotRecovery**. It is not proof of chain completeness, and a baseline boundary must be established by the reconciliation coordinator. Lane callback application is not atomic. Observation remains NOT READY.
+
+
+
+## Integrated forward slot coverage (2026-11-30)
+
+- The forward coordinator now records confirmed slots to the durable coverage journal when enabled; Sniper supplies a persistent coverage file beside the dispatch ledger.
+- Successful callback completion records coverage; block-fetch failure records unresolved; callback/ledger ambiguity records quarantine and prevents watermark advancement.
+- Queue-overflow slots are durably marked unresolved and deferred for bounded chronological requeue. Persisted unresolved slots are queued for recovery on restart; quarantined slots are intentionally not auto-replayed.
+- This is still notification-driven recovery, not exhaustive chain reconciliation: it does not automatically enumerate all missing slots from a gap or prove provider completeness. Callback application and lane persistence are not atomic. Quarantines require manual resolution and observation remains NOT READY.
