@@ -69,6 +69,36 @@ class FourLanePaperObserver:
 
         # Apply the transaction once, regardless of how many mint summaries it contains.
         result = self.coordinator.process_transaction(events, signature, slot, received_ms)
+        if result.get("status") == "applied":
+            # Reconcile strategy state only from confirmed virtual-wallet outcomes.
+            # This prevents phantom entries when a buy expires/rejects and prevents
+            # losing an open position when a sell intent has not filled yet.
+            for outcome in result.get("outcomes", []):
+                lane = outcome.get("lane")
+                mint = outcome.get("mint")
+                side = outcome.get("side")
+                status = outcome.get("status")
+                adapter = self.adapters.get(lane)
+                if adapter is None or not mint:
+                    continue
+                entries = getattr(adapter, "entries", {})
+                if side == "buy" and status in ("expired", "rejected"):
+                    entries.pop(mint, None)
+                    if getattr(adapter, "open_mint", None) == mint:
+                        adapter.open_mint = None
+                elif side == "buy" and status == "filled":
+                    entry = entries.get(mint)
+                    if entry is not None:
+                        entry["entry_price"] = outcome.get("price") or entry.get("entry_price")
+                        entry["entry_ms"] = outcome.get("fill_ms", received_ms)
+                elif side == "sell" and status == "filled":
+                    entry = entries.pop(mint, None)
+                    if getattr(adapter, "open_mint", None) == mint:
+                        adapter.open_mint = None
+                    if lane == "D" and entry and outcome.get("pnl_quote", 0.0) < 0:
+                        wallet = entry.get("signal_wallet")
+                        if wallet:
+                            adapter.locked_wallets.add(wallet)
         if result.get("status") != "applied":
             return {"execution": result, "sequence": self.sequence,
                     "summaries_processed": 0, "submitted": [], "rejected": []}
@@ -101,6 +131,10 @@ class FourLanePaperObserver:
                         raise
                     if not self.coordinator.submit(intent):
                         rejected.append({"lane": lane, "mint": intent.mint, "side": intent.side})
+                        if intent.side == "buy":
+                            getattr(self.adapters[lane], "entries", {}).pop(intent.mint, None)
+                            if getattr(self.adapters[lane], "open_mint", None) == intent.mint:
+                                self.adapters[lane].open_mint = None
                     else:
                         submitted.append(asdict(intent))
         return {"execution": result, "sequence": self.sequence,
