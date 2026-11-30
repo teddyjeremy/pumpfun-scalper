@@ -39,3 +39,34 @@ def test_corrupt_journal_fails_closed(tmp_path):
     path.write_text('{"schema":99,"slots":{}}')
     with pytest.raises(RuntimeError):
         SlotCoverageStore(str(path))
+
+
+def test_failed_ranges_persist_and_clear_independently(tmp_path):
+    path = tmp_path / "coverage.json"
+    store = SlotCoverageStore(str(path))
+    store.add_failed_range(30, 32)
+    store.add_failed_range(40, 41)
+    restored = SlotCoverageStore(str(path))
+    assert restored.failed_ranges == {(30, 32), (40, 41)}
+    restored.clear_failed_range(30, 32)
+    again = SlotCoverageStore(str(path))
+    assert again.failed_ranges == {(40, 41)}
+
+
+def test_schema_one_journal_migrates_in_memory_with_empty_ranges(tmp_path):
+    path = tmp_path / "coverage.json"
+    path.write_text(json.dumps({"schema": 1, "watermark": 5, "slots": {"5": "complete"}}))
+    store = SlotCoverageStore(str(path))
+    assert store.failed_ranges == set()
+    store.add_failed_range(6, 7)
+    migrated = json.loads(path.read_text())
+    assert migrated["schema"] == 2
+    assert migrated["failed_ranges"] == [[6, 7]]
+
+
+def test_invalid_failed_range_data_fails_closed(tmp_path):
+    path = tmp_path / "coverage.json"
+    path.write_text(json.dumps({"schema": 2, "watermark": None, "slots": {},
+                                "failed_ranges": [[5, 4]]}))
+    with pytest.raises(RuntimeError):
+        SlotCoverageStore(str(path))
