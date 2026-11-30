@@ -339,3 +339,45 @@ def test_range_reconciliation_rejects_unbounded_or_invalid_ranges():
         with pytest.raises(ValueError):
             await coordinator.reconcile_range(1, 1001, max_range=1000)
     asyncio.run(scenario())
+
+
+
+def test_notification_gap_triggers_bounded_confirmed_slot_enumeration(monkeypatch):
+    from pumpbot import slot_order
+    monkeypatch.setattr(slot_order, "fetch_confirmed_slots", lambda start, end, key: [start, end])
+    async def scenario():
+        coordinator = forward_recovery.ForwardSlotRecovery(
+            "key", lambda *args: None, fetcher=lambda *a, **k: {"transactions": []},
+            max_pending_slots=8,
+        )
+        coordinator.enqueue([], "sig-1", 10, 1.0)
+        coordinator.enqueue([], "sig-4", 13, 4.0)
+        await asyncio.sleep(0.05)
+        queued = list(coordinator.queue._queue)
+        assert coordinator.queue.qsize() == 4
+        assert set(queued) == {10, 11, 12, 13}
+        # Notification slots and discovered gap slots are all preserved.
+        assert 11 in queued and 12 in queued
+        await coordinator.stop()
+    asyncio.run(scenario())
+
+
+
+def test_stop_waits_for_automatic_gap_discovery_and_reports_failure(monkeypatch):
+    from pumpbot import slot_order
+    events = []
+    def fail(start, end, key):
+        raise RuntimeError("provider unavailable")
+    monkeypatch.setattr(slot_order, "fetch_confirmed_slots", fail)
+    async def scenario():
+        coordinator = forward_recovery.ForwardSlotRecovery(
+            "key", lambda *args: None, fetcher=lambda *a, **k: {"transactions": []},
+            telemetry=events.append,
+        )
+        coordinator.enqueue([], "sig-a", 20, 1.0)
+        coordinator.enqueue([], "sig-b", 23, 2.0)
+        report = await coordinator.stop()
+        assert report["automatic_reconciliation_pending"] == []
+        assert any(item["status"] == "automatic_slot_gap_reconciliation_failed" for item in events)
+        assert coordinator._auto_reconcile_tasks == set()
+    asyncio.run(scenario())

@@ -253,3 +253,27 @@ Added a bounded `getBlocks` confirmed-commitment helper that validates inclusive
 - Successful callback completion records coverage; block-fetch failure records unresolved; callback/ledger ambiguity records quarantine and prevents watermark advancement.
 - Queue-overflow slots are durably marked unresolved and deferred for bounded chronological requeue. Persisted unresolved slots are queued for recovery on restart; quarantined slots are intentionally not auto-replayed.
 - This is still notification-driven recovery, not exhaustive chain reconciliation: it does not automatically enumerate all missing slots from a gap or prove provider completeness. Callback application and lane persistence are not atomic. Quarantines require manual resolution and observation remains NOT READY.
+
+
+
+## Automatic notification-gap range discovery — integration candidate
+
+The forward coordinator now detects a forward jump between notification slot numbers
+and launches bounded confirmed-slot enumeration for the intervening range. The
+range helper returns produced slots only; gaps in slot numbering are not treated
+as transactions. Enumeration errors are reported for supervised retry and do not
+invent produced slots. A focused test covers range discovery.
+
+**Not a completeness or ordering guarantee:** discovered slots are queued after
+the notification that triggered discovery may already be queued. Chronological
+dispatch across the live queue and discovered backfill is therefore not yet
+guaranteed. Coverage cannot be declared authoritative based on this mechanism.
+A provider's getBlocks response is not independently validated against a second
+source. Partial callback effects remain ambiguous and quarantined. Paper observation
+remains NOT READY until ordered intake/reconciliation and crash-safe downstream
+application are acceptance-tested.
+
+
+### Discovery-task shutdown behavior update
+
+Shutdown now awaits outstanding automatic bounded range-discovery tasks before producing the recovery status report. This prevents the report from racing a still-running discovery request and ensures discovery failure telemetry has been emitted before the coordinator reports. This is not worker-queue draining: queued slots and unresolved recovery remain visible, and no completeness claim is made. Failure of a discovery RPC is telemetry-supervised and still requires a later reconciliation attempt.
