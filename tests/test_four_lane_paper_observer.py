@@ -271,3 +271,12 @@ def test_four_lane_timer_submits_one_max_hold_exit_without_new_token_summary():
     assert first[0]["trigger"] == "time_cap_timer"
     assert second == []
     assert wallet.pending is not None and wallet.pending.side == "sell"
+
+
+def test_timer_expires_unfilled_buy_without_waiting_for_another_trade():
+    observer = make_observer()
+    wallet = observer.coordinator.wallets["A"]
+    assert observer.coordinator.submit(Intent("A", "M", "buy", 100, 1, 1.0, expires_ms=1))
+    observer.timer_tick(103)
+    assert wallet.pending is None
+    assert wallet.orders[-1]["status"] == "expired"
