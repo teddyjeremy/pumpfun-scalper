@@ -44,7 +44,7 @@ class ForwardSlotRecovery:
         self.dispatch = dispatch
         self.telemetry = telemetry
         self.fetcher = fetcher
-        self.queue: asyncio.Queue[int] = asyncio.Queue(maxsize=max_pending_slots)
+        self.queue: asyncio.PriorityQueue[int] = asyncio.PriorityQueue(maxsize=max_pending_slots)
         self.pending_slots: set[int] = set()
         self.unresolved_slots: set[int] = set()
         self.in_flight_slot: int | None = None
@@ -153,7 +153,7 @@ class ForwardSlotRecovery:
         raise last_error
 
     async def run(self):
-        """Drain queued slots until cancelled; RPC work never blocks feed intake."""
+        """Drain in ascending order among slots currently queued. Late discovery is not a strict continuity barrier."""
         # Seed persisted unresolved slots before waiting for fresh notifications.
         while self.overflow_backlog and not self.queue.full():
             seed = min(self.overflow_backlog)

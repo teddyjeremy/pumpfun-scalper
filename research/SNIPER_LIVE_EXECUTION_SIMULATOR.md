@@ -282,3 +282,8 @@ Shutdown now awaits outstanding automatic bounded range-discovery tasks before p
 ### Canonical envelope validation hardening
 
 The Sniper integrity audit flags wrong-type mint, payload-digest, and endpoint provenance fields. This diagnostic guard does not sanitize or transform payloads and does not make downstream strategy callbacks atomic. Validation errors remain recorded as integrity issues; observation readiness is unchanged.
+
+
+## Ascending queued-slot priority hardening (batch candidate)
+
+The forward recovery queue now uses a priority heap to prefer the lowest slot among items already queued, including overflow and discovered-slot requeues. This improves ordering for queued work but **does not guarantee chronological continuity**: a slot can already be in-flight before a late gap is discovered, the notification stream does not establish an authoritative starting boundary, and provider enumeration is not independently corroborated. No coverage/readiness claim follows from queue priority alone. Restart ambiguity and lane-side atomicity remain acceptance blockers.
