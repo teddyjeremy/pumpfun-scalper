@@ -65,7 +65,7 @@ class VirtualWallet:
         if received_ms>deadline:
             self.pending=None
             self._resolve_order("expired", resolved_ms=received_ms, reason="order_window_elapsed")
-            return {"status":"expired","reason":"order_window_elapsed"}
+            return {"status":"expired","reason":"order_window_elapsed","lane":i.lane,"mint":i.mint,"side":i.side}
         if received_ms<i.created_ms+i.delay_ms: return None
         q=float(ev.get("quote_reserves") or ev.get("virtual_sol_reserves") or 0)
         t=float(ev.get("token_reserves") or ev.get("virtual_token_reserves") or 0)
@@ -74,12 +74,12 @@ class VirtualWallet:
         if not math.isfinite(fee_bps) or fee_bps>=10000:
             self.pending=None
             self._resolve_order("rejected", resolved_ms=received_ms, reason="invalid_fee_rate")
-            return {"status":"rejected","reason":"invalid_fee_rate"}
+            return {"status":"rejected","reason":"invalid_fee_rate","lane":i.lane,"mint":i.mint,"side":i.side}
         fee=fee_bps/10000
         if i.side=="buy":
             spend=i.amount_quote
             if spend<=0 or spend+self.gas_quote>self.balance:
-                self.pending=None; self._resolve_order("rejected", resolved_ms=received_ms, reason="insufficient_virtual_balance"); return {"status":"rejected","reason":"insufficient_virtual_balance"}
+                self.pending=None; self._resolve_order("rejected", resolved_ms=received_ms, reason="insufficient_virtual_balance"); return {"status":"rejected","reason":"insufficient_virtual_balance","lane":i.lane,"mint":i.mint,"side":i.side}
             net_input=spend*(1-fee)
             tokens=t*net_input/(q+net_input)
             if tokens<=0: return None
@@ -89,7 +89,7 @@ class VirtualWallet:
         else:
             pos=self.position
             if not pos or pos["mint"]!=i.mint:
-                self.pending=None; self._resolve_order("rejected", resolved_ms=received_ms, reason="position_mismatch"); return {"status":"rejected","reason":"position_mismatch"}
+                self.pending=None; self._resolve_order("rejected", resolved_ms=received_ms, reason="position_mismatch"); return {"status":"rejected","reason":"position_mismatch","lane":i.lane,"mint":i.mint,"side":i.side}
             tokens=pos["tokens"]
             gross=q*tokens/(t+tokens)
             fee_quote=gross*fee
