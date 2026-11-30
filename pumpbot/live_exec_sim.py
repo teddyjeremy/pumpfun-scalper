@@ -150,8 +150,6 @@ class VirtualWallet:
             raise ValueError("order/fill records must be objects")
         if any(x.get("status") not in ("pending","filled","expired","rejected","cancelled") for x in orders):
             raise ValueError("invalid order state in wallet snapshot")
-        if sum(x.get("status")=="pending" for x in orders) != int(pending is not None):
-            raise ValueError("pending order ledger/snapshot mismatch")
         position = state.get("position")
         if position is not None:
             if not isinstance(position, dict) or not isinstance(position.get("mint"), str):
@@ -163,6 +161,8 @@ class VirtualWallet:
             if position["tokens"] <= 0 or position["cost"] < 0 or position["entry_price"] <= 0:
                 raise ValueError("invalid position values")
         pending = state.get("pending")
+        if sum(x.get("status")=="pending" for x in orders) != int(pending is not None):
+            raise ValueError("pending order ledger/snapshot mismatch")
         if pending is not None:
             if not isinstance(pending, dict):
                 raise ValueError("invalid pending intent snapshot")
