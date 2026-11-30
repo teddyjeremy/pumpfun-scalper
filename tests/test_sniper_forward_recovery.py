@@ -339,3 +339,24 @@ def test_range_reconciliation_rejects_unbounded_or_invalid_ranges():
         with pytest.raises(ValueError):
             await coordinator.reconcile_range(1, 1001, max_range=1000)
     asyncio.run(scenario())
+
+
+
+def test_notification_gap_triggers_bounded_confirmed_slot_enumeration(monkeypatch):
+    from pumpbot import slot_order
+    monkeypatch.setattr(slot_order, "fetch_confirmed_slots", lambda start, end, key: [start, end])
+    async def scenario():
+        coordinator = forward_recovery.ForwardSlotRecovery(
+            "key", lambda *args: None, fetcher=lambda *a, **k: {"transactions": []},
+            max_pending_slots=8,
+        )
+        coordinator.enqueue([], "sig-1", 10, 1.0)
+        coordinator.enqueue([], "sig-4", 13, 4.0)
+        await asyncio.sleep(0.05)
+        assert coordinator.queue.qsize() == 2
+        assert coordinator.queue.get_nowait() == 11
+        coordinator.queue.task_done()
+        assert coordinator.queue.get_nowait() == 12
+        coordinator.queue.task_done()
+        await coordinator.stop()
+    asyncio.run(scenario())
