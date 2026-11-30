@@ -190,7 +190,7 @@ class HighConvictionConfirmationLane:
                     "decision": "rejected_execution_flow",
                     "required_buy_sol": self.min_execution_buy_sol,
                     "buy_sol": float(tx.get("buy_sol") or 0),
-                    "buyer_count: int(tx.get("buyer_count") or 0),
+                    "buyer_count": int(tx.get("buyer_count") or 0),
                     "net_buy_sol": float(tx.get("net_buy_sol") or 0),
                     "creator_sell": bool(tx.get("creator_sell")),
                 })
