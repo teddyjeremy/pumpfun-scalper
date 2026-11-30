@@ -41,6 +41,7 @@ class HighConvictionConfirmationLane:
         exit_slippage: float, fee_rate: float, gas_usd: float,
         min_confirmation_buyers: int = 2, min_confirmation_buy_sol: float = 0.5,
         min_confirmation_move: float = 0.05,
+        min_execution_buy_sol: float = 1.0,
         event_prefix: str = "sniper_v2",
         max_entry_age_seconds: int | None = None,
         one_entry_per_mint: bool = False,
@@ -58,6 +59,7 @@ class HighConvictionConfirmationLane:
         self.min_confirmation_buyers = min_confirmation_buyers
         self.min_confirmation_buy_sol = min_confirmation_buy_sol
         self.min_confirmation_move = min_confirmation_move
+        self.min_execution_buy_sol = min_execution_buy_sol
         self.event_prefix = event_prefix
         self.max_entry_age_seconds = max_entry_age_seconds
         self.one_entry_per_mint = one_entry_per_mint
@@ -178,6 +180,7 @@ class HighConvictionConfirmationLane:
             if (
                 int(tx.get("buyer_count") or 0) < 1
                 or int(tx.get("buy_count") or 0) < 1
+                or float(tx.get("buy_sol") or 0) < self.min_execution_buy_sol
                 or float(tx.get("net_buy_sol") or 0) <= 0
                 or tx.get("creator_sell")
             ):
@@ -185,7 +188,9 @@ class HighConvictionConfirmationLane:
                 self.j.write(self._kind("decisions"), {
                     "mint": mint, "signature": signature,
                     "decision": "rejected_execution_flow",
-                    "buyer_count": int(tx.get("buyer_count") or 0),
+                    "required_buy_sol": self.min_execution_buy_sol,
+                    "buy_sol": float(tx.get("buy_sol") or 0),
+                    "buyer_count: int(tx.get("buyer_count") or 0),
                     "net_buy_sol": float(tx.get("net_buy_sol") or 0),
                     "creator_sell": bool(tx.get("creator_sell")),
                 })
