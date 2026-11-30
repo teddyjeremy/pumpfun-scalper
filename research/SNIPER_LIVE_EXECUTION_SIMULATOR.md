@@ -321,3 +321,29 @@ The following acceptance checks are added to the reliability gate before paper-o
 - Acceptance CI must exercise these behaviors along with chronological recovery and replay tests.
 
 These checks are conservative by design. They do not make strategy callbacks atomic or guarantee provider completeness. Quarantined state requires explicit operator investigation/resolution. Do not use the paper simulator as evidence of live execution reliability or authorize live signing/submission. Begin supervised paper observation only after CI passes and an operator reviews unresolved/quarantined counts, lane accounting, persistence paths, and provider health.
+
+
+## Four-lane paper observer bridge contract (integration candidate)
+
+Added `pumpbot/four_lane_paper_observer.py` as a causal orchestration boundary
+for exactly four adapter IDs (A-D) and four isolated virtual wallets.
+
+- The bridge consumes a canonical transaction summary and decoded reserve events.
+- Existing pending paper orders are processed against the event first; strategy
+  callbacks are evaluated only afterward. Emitted intents require a minimum
+  delay, preventing signal-event fills.
+- Lane IDs must match. Adapter failures are surfaced as fatal for the call;
+  out-of-order slots/receive times are rejected.
+- Observer checkpoints include the coordinator's wallet snapshots, signature
+  cache and sequence/ordering markers.
+- Focused contract tests exercise lane isolation, restart checkpointing,
+  chronology, delay enforcement and adapter failure handling.
+
+**Not strategy integration or observation readiness:** adapters are injected
+callbacks and are not the frozen research strategies yet. The observer is not
+connected to the Sniper confirmed-slot recovery worker, does not serialize
+adapter-specific internal state, and does not provide atomic checkpointing
+between adapter state and virtual-wallet state. The accounting engine remains
+reserve-derived reference fills. Paper observation remains NOT READY until the
+four actual adapters are pinned, wired to ordered confirmed dispatch and
+transactionally/reconciliably persisted with comprehensive acceptance testing.
