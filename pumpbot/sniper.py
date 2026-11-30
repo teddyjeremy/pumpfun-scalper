@@ -849,6 +849,8 @@ class Sniper:
             await asyncio.gather(recovery_task, return_exceptions=True)
             recovery_report = await recovery.stop()
             self.j.write("sniper_forward_recovery_shutdown", recovery_report)
+            # Persist final observer and lane state after recovery has stopped.
+            self._persist_state()
             self.j.status({
                 "strategy": "pumpfun_launch_sniper_v1", "mode": "paper", "wallet_usd": round(self.wallet, 6),
                 "stats": self.stats, "shutdown": True, "launches_tracked": len(self.launches),
