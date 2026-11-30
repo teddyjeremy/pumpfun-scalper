@@ -353,10 +353,10 @@ def test_notification_gap_triggers_bounded_confirmed_slot_enumeration(monkeypatc
         coordinator.enqueue([], "sig-1", 10, 1.0)
         coordinator.enqueue([], "sig-4", 13, 4.0)
         await asyncio.sleep(0.05)
-        assert coordinator.queue.qsize() == 2
-        assert coordinator.queue.get_nowait() == 11
-        coordinator.queue.task_done()
-        assert coordinator.queue.get_nowait() == 12
-        coordinator.queue.task_done()
+        queued = list(coordinator.queue._queue)
+        assert coordinator.queue.qsize() == 4
+        assert set(queued) == {10, 11, 12, 13}
+        # Notification slots and discovered gap slots are all preserved.
+        assert 11 in queued and 12 in queued
         await coordinator.stop()
     asyncio.run(scenario())
