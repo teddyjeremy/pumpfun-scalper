@@ -107,19 +107,49 @@ class FourLanePaperObserver:
                 "summaries_processed": len(summaries),
                 "submitted": submitted, "rejected": rejected}
 
+    @staticmethod
+    def _adapter_snapshot(adapter):
+        fields = ("lane", "stake", "delay_ms", "expires_ms", "confirm_ms", "take_profit",
+                  "stop_loss", "max_hold_ms", "min_buyers", "min_buy_sol", "min_move",
+                  "pending", "entries", "locked_wallets", "open_mint")
+        def encode(value):
+            if isinstance(value, set): return {"__set__": sorted(value)}
+            if isinstance(value, dict): return {k: encode(v) for k, v in value.items()}
+            if isinstance(value, (list, tuple)): return [encode(v) for v in value]
+            return value
+        return {k: encode(getattr(adapter, k)) for k in fields if hasattr(adapter, k)}
+
+    @staticmethod
+    def _restore_adapter(adapter, saved):
+        def decode(value):
+            if isinstance(value, dict) and set(value) == {"__set__"}: return set(value["__set__"])
+            if isinstance(value, dict): return {k: decode(v) for k, v in value.items()}
+            if isinstance(value, list): return [decode(v) for v in value]
+            return value
+        allowed = ("lane", "stake", "delay_ms", "expires_ms", "confirm_ms", "take_profit",
+                   "stop_loss", "max_hold_ms", "min_buyers", "min_buy_sol", "min_move",
+                   "pending", "entries", "locked_wallets", "open_mint")
+        if not isinstance(saved, dict) or any(k not in allowed or not hasattr(adapter, k) for k in saved):
+            raise ValueError("adapter checkpoint fields invalid")
+        for k, v in saved.items(): setattr(adapter, k, decode(v))
+
     def snapshot(self):
         return {"schema_version": self.SCHEMA_VERSION, "sequence": self.sequence,
                 "last_slot": self.last_slot, "last_received_ms": self.last_received_ms,
                 "poisoned": self.poisoned, "poison_reason": self.poison_reason,
-                "coordinator": self.coordinator.snapshot()}
+                "coordinator": self.coordinator.snapshot(),
+                "adapters": {k: self._adapter_snapshot(self.adapters[k]) for k in self.REQUIRED_LANES}}
 
     @classmethod
     def from_snapshot(cls, state, adapters: dict[str, Adapter]):
         expected_v1 = {"schema_version", "sequence", "last_slot", "last_received_ms", "coordinator"}
-        expected_v2 = expected_v1 | {"poisoned", "poison_reason"}\n        expected_v3 = expected_v2 | {"adapters"}
+        expected_v2 = expected_v1 | {"poisoned", "poison_reason"}
+        expected_v3 = expected_v2 | {"adapters"}
         if not isinstance(state, dict) or state.get("schema_version") not in (1, 2, cls.SCHEMA_VERSION):
             raise ValueError("invalid observer snapshot")
-        if set(state) != (expected_v1 if state["schema_version"] == 1 else (expected_v2 if state["schema_version"] == 2 else expected_v3)):
+        version = state["schema_version"]
+        expected = expected_v1 if version == 1 else (expected_v2 if version == 2 else expected_v3)
+        if set(state) != expected:
             raise ValueError("invalid observer snapshot fields")
         coordinator = ForwardPaperExecutionCoordinator.from_snapshot(state["coordinator"])
         obj = cls(adapters, coordinator.wallets)
@@ -128,11 +158,16 @@ class FourLanePaperObserver:
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError("invalid observer checkpoint")
             setattr(obj, name, value)
-        if state["schema_version"] == 2:
+        if version >= 2:
             if not isinstance(state["poisoned"], bool):
                 raise ValueError("invalid quarantine checkpoint")
             if state["poisoned"] and not isinstance(state["poison_reason"], str):
                 raise ValueError("quarantine reason missing")
             obj.poisoned = state["poisoned"]
             obj.poison_reason = state["poison_reason"]
+        if version == 3:
+            if set(state["adapters"]) != set(cls.REQUIRED_LANES):
+                raise ValueError("adapter checkpoint lane mismatch")
+            for lane in cls.REQUIRED_LANES:
+                cls._restore_adapter(obj.adapters[lane], state["adapters"][lane])
         return obj
