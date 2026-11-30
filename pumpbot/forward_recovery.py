@@ -13,6 +13,7 @@ from typing import Callable
 
 from .events import events_from_transaction
 from .transaction_dispatch_ledger import TransactionDispatchLedger
+from .slot_coverage_store import SlotCoverageStore
 
 
 class ForwardSlotRecovery:
@@ -31,6 +32,7 @@ class ForwardSlotRecovery:
         max_fetch_attempts: int = 3,
         retry_base_seconds: float = 0.25,
         ledger_path: str | None = None,
+        coverage_path: str | None = None,
     ):
         if (max_pending_slots < 1 or retained_signatures < 1 or retained_slots < 1
                 or max_fetch_attempts < 1 or retry_base_seconds < 0):
@@ -53,6 +55,12 @@ class ForwardSlotRecovery:
         self.max_fetch_attempts = max_fetch_attempts
         self.retry_base_seconds = retry_base_seconds
         self.dispatch_ledger = TransactionDispatchLedger(ledger_path) if ledger_path else None
+        self.coverage = SlotCoverageStore(coverage_path) if coverage_path else None
+        self.overflow_backlog: set[int] = set()
+        if self.coverage:
+            for recovered_slot in self.coverage.unresolved():
+                if self.coverage.slots.get(recovered_slot) == "unresolved":
+                    self.overflow_backlog.add(recovered_slot)
         self.session_claimed_signatures: set[str] = set()
         self.stats = {
             "notifications": 0, "slots_queued": 0, "slots_recovered": 0,
@@ -100,8 +108,11 @@ class ForwardSlotRecovery:
             self.queue.put_nowait(slot)
         except asyncio.QueueFull:
             self.stats["queue_overflow"] += 1
+            self.overflow_backlog.add(slot)
+            if self.coverage:
+                self.coverage.record(slot, "unresolved")
             self._emit("slot_queue_overflow", slot=slot, signature=str(signature),
-                       action="not_dispatched")
+                       action="deferred_for_reconciliation")
             return
         self.pending_slots.add(slot)
         self.stats["slots_queued"] += 1
@@ -140,6 +151,8 @@ class ForwardSlotRecovery:
                     self.stats["fetch_failures"] += 1
                     self.stats["terminal_fetch_failures"] += 1
                     self.unresolved_slots.add(slot)
+                    if self.coverage:
+                        self.coverage.record(slot, "unresolved")
                     self._emit("confirmed_block_fetch_failed", slot=slot,
                                attempts=self.max_fetch_attempts,
                                error_type=type(exc).__name__, error=str(exc),
@@ -216,12 +229,17 @@ class ForwardSlotRecovery:
                     dispatched += 1
 
                 if dispatched < 0:
-                    self.processed_slots[slot] = False  # terminally quarantined; never replay a partial slot
+                    self.processed_slots[slot] = False  # partial application is ambiguous; quarantine
+                    if self.coverage:
+                        self.coverage.record(slot, "quarantined")
                     self.processed_slots.move_to_end(slot)
                     while len(self.processed_slots) > self.retained_slots:
                         self.processed_slots.popitem(last=False)
                     continue
                 self.stats["slots_recovered"] += 1
+                if self.coverage:
+                    self.coverage.record(slot, "complete")
+                self.unresolved_slots.discard(slot)
                 self._emit("confirmed_slot_dispatched", slot=slot,
                            block_transactions=len(transactions),
                            transactions_dispatched=dispatched)
@@ -236,6 +254,17 @@ class ForwardSlotRecovery:
                 self.pending_slots.discard(slot)
                 self.in_flight_slot = None
                 self.queue.task_done()
+                # Requeue deferred overflow slots in chronological order.
+                if self.overflow_backlog and not self.queue.full():
+                    next_slot = min(self.overflow_backlog)
+                    self.overflow_backlog.discard(next_slot)
+                    if next_slot not in self.pending_slots and next_slot not in self.processed_slots:
+                        try:
+                            self.queue.put_nowait(next_slot)
+                            self.pending_slots.add(next_slot)
+                            self._emit("overflow_slot_requeued", slot=next_slot)
+                        except asyncio.QueueFull:
+                            self.overflow_backlog.add(next_slot)
 
     async def stop(self):
         """Report queued slots; do not silently claim they were recovered."""
@@ -251,4 +280,6 @@ class ForwardSlotRecovery:
             "queued_slots_at_shutdown": queued,
             "unresolved_slots_at_shutdown": unresolved,
             "queue_capacity": self.queue.maxsize,
+            "coverage": self.coverage.snapshot() if self.coverage else None,
+            "overflow_backlog": sorted(self.overflow_backlog),
         }
