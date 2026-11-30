@@ -191,3 +191,30 @@ def test_adapter_checkpoint_schema_v3_is_required_for_adapter_restore():
     assert set(snapshot["adapters"]) == set("ABCD")
     restored = FourLanePaperObserver.from_snapshot(snapshot, make_default_adapters())
     assert restored.sequence == observer.sequence
+
+
+def test_default_multi_buyer_lanes_require_positive_flow_volume_and_no_creator_sell():
+    from pumpbot.four_lane_adapters import make_default_adapters
+    adapters = make_default_adapters(stake=1.0, delay_ms=10, min_buyers=2, min_buy_sol=0.5)
+    base = {"mint":"M", "signature":"s", "received_ms":100, "buyer_count":2,
+            "first_buyer_wallet":"w1", "buyer_wallets":["w1","w2"],
+            "buy_sol":1.0, "net_buy_sol":0.8, "creator_sell":False,
+            "final_price_sol":1e-8}
+    for lane in ("A", "B", "D"):
+        assert list(adapters[lane]({**base, "net_buy_sol":0.0}) or []) == []
+        assert list(adapters[lane]({**base, "buy_sol":0.1}) or []) == []
+        assert list(adapters[lane]({**base, "creator_sell":True}) or []) == []
+        assert len(list(adapters[lane](base) or [])) == 1
+
+
+def test_lane_c_missing_intra_transaction_move_fails_closed():
+    from pumpbot.four_lane_adapters import LaneCAdapter
+    lane = LaneCAdapter(stake=1.0, delay_ms=10)
+    signal = {"mint":"M", "signature":"s1", "received_ms":100, "buyer_count":2,
+              "buy_sol":1.0, "net_buy_sol":0.8, "creator_sell":False,
+              "final_price_sol":1e-8, "intra_transaction_price_move":0.06}
+    confirm_missing_move = {**signal, "signature":"s2", "received_ms":200,
+                            "intra_transaction_price_move":None}
+    assert lane(signal) is None
+    assert lane(confirm_missing_move) is None
+    assert "M" in lane.pending
