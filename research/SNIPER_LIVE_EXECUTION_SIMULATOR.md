@@ -347,3 +347,20 @@ between adapter state and virtual-wallet state. The accounting engine remains
 reserve-derived reference fills. Paper observation remains NOT READY until the
 four actual adapters are pinned, wired to ordered confirmed dispatch and
 transactionally/reconciliably persisted with comprehensive acceptance testing.
+
+
+## Consolidated forward-observation readiness status (2026-11-30)
+
+The forward observation workflow is deliberately validation-only until the shortlisted four adapters (A-D) are connected to the canonical confirmed-block dispatch and virtual execution layer. A workflow passing compile and tests is not a live feed observation, paper trading session, or strategy performance measurement.
+
+### Verified remaining integration blockers
+
+- The canonical confirmed-slot recovery worker and bounded gap-discovery scaffolding exist. Notification gaps are discovery hints; provider completeness and strict durable end-to-end slot coverage are not certified.
+- FourLanePaperObserver is a generic causal adapter bridge, but the shortlisted Sniper strategy definitions are not yet implemented as its four adapter callbacks.
+- The existing Sniper strategy lanes have their own legacy entry/exit accounting. Simply wrapping those outputs as intents would risk duplicated accounting and incompatible execution assumptions.
+- Recovery dispatch, lane snapshots and execution ledger need one reconciled, crash-safe transaction boundary. A callback failure after partial lane mutation cannot safely be blindly retried.
+- No observation is ready to be represented as a comparative four-lane execution session until the above wiring and restart/coverage acceptance tests pass.
+
+### Stop-gap workflow
+
+The GitHub Actions forward workflow now performs package compilation and the full pytest suite only. It no longer starts a websocket feed or labels a run as a paper observation. This is an intentionally fail-closed operational change, not a claim that the integration work is complete. No signing or transaction submission is introduced.
