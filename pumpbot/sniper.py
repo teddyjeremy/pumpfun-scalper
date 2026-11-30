@@ -724,6 +724,7 @@ class Sniper:
         recovery = ForwardSlotRecovery(
             api_key, self.on_events, telemetry=feed_telemetry,
             ledger_path=os.path.join(self.cfg.data_dir, 'sniper_dispatch_ledger.json'),
+            coverage_path=os.path.join(self.cfg.data_dir, 'sniper_slot_coverage.json'),
         )
         recovery_task = asyncio.create_task(recovery.run())
         feed = Feed(
