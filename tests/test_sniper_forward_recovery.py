@@ -309,3 +309,33 @@ def test_coverage_integrated_quarantines_dispatch_failure(monkeypatch, tmp_path)
         assert report["coverage"]["slots"][56] == "quarantined"
         assert report["coverage"]["watermark"] is None
     asyncio.run(scenario())
+
+
+def test_explicit_range_reconciliation_discovers_and_queues_slots(monkeypatch):
+    from pumpbot import slot_order
+    monkeypatch.setattr(slot_order, "fetch_confirmed_slots", lambda start, end, key: [start, start + 2])
+    async def scenario():
+        coordinator = forward_recovery.ForwardSlotRecovery(
+            "test-key", lambda *args: None, fetcher=lambda *a, **k: {"transactions": []},
+            max_pending_slots=1,
+        )
+        report = await coordinator.reconcile_range(200, 202)
+        assert report["produced_slots"] == [200, 202]
+        assert report["queued"] == 1 and report["deferred"] == 1
+        assert coordinator.queue.get_nowait() == 200
+        coordinator.queue.task_done()
+        assert 202 in coordinator.overflow_backlog
+    asyncio.run(scenario())
+
+
+def test_range_reconciliation_rejects_unbounded_or_invalid_ranges():
+    async def scenario():
+        coordinator = forward_recovery.ForwardSlotRecovery(
+            "test-key", lambda *args: None, fetcher=lambda *a, **k: {"transactions": []},
+        )
+        import pytest
+        with pytest.raises(ValueError):
+            await coordinator.reconcile_range(True, 5)
+        with pytest.raises(ValueError):
+            await coordinator.reconcile_range(1, 1001, max_range=1000)
+    asyncio.run(scenario())
