@@ -1,0 +1,63 @@
+import pytest
+from pumpbot.four_lane_paper_observer import FourLanePaperObserver
+from pumpbot.live_exec_sim import Intent, VirtualWallet
+
+
+def adapters_noop():
+    return {k: (lambda summary: None) for k in "ABCD"}
+
+
+def make_observer(adapters=None):
+    return FourLanePaperObserver(adapters or adapters_noop(),
+        {k: VirtualWallet(k, 10, gas_quote=0) for k in "ABCD"})
+
+
+def ev(mint="M", q=100, t=1000):
+    return [("trade", {"mint":mint,"quote_reserves":q,"token_reserves":t,"fee_bps":0})]
+
+
+def test_four_lane_contract_requires_exact_four_wallets_and_adapters():
+    with pytest.raises(ValueError):
+        FourLanePaperObserver({"A":lambda _:None}, {"A":VirtualWallet("A",10)})
+
+
+def test_signal_intent_cannot_fill_on_signal_event_and_wallets_isolated():
+    def signal(summary):
+        if summary["signature"] == "sig1":
+            return [Intent("A","M","buy",summary["received_ms"],1,1)]
+    adapters=adapters_noop(); adapters["A"]=signal
+    observer=make_observer(adapters)
+    first=observer.process_transaction({"signature":"sig1","received_ms":100},ev(),"sig1",1,100)
+    assert first["submitted"] and observer.coordinator.wallets["A"].position is None
+    observer.process_transaction({"signature":"sig2","received_ms":102},ev(),"sig2",2,102)
+    assert observer.coordinator.wallets["A"].position is not None
+    assert all(observer.coordinator.wallets[k].position is None for k in "BCD")
+
+
+def test_observer_restart_preserves_checkpoint_and_wallets():
+    adapters=adapters_noop()
+    observer=make_observer(adapters)
+    observer.process_transaction({"signature":"s1","received_ms":100},ev(),"s1",1,100)
+    restored=FourLanePaperObserver.from_snapshot(observer.snapshot(),adapters)
+    assert restored.sequence==1 and restored.last_slot==1
+    assert restored.process_transaction({"signature":"s2","received_ms":101},ev(),"s2",2,101)["execution"]["status"]=="applied"
+
+
+def test_observer_rejects_out_of_order_input_and_zero_delay_signal():
+    observer=make_observer()
+    observer.process_transaction({"signature":"s1","received_ms":100},ev(),"s1",2,100)
+    with pytest.raises(ValueError):
+        observer.process_transaction({"signature":"s0","received_ms":99},ev(),"s0",1,99)
+    adapters=adapters_noop()
+    adapters["A"]=lambda summary:[Intent("A","M","buy",summary["received_ms"],0,1)]
+    broken=make_observer(adapters)
+    with pytest.raises(ValueError):
+        broken.process_transaction({"signature":"s1","received_ms":100},ev(),"s1",1,100)
+
+
+def test_adapter_failure_fails_closed():
+    adapters=adapters_noop()
+    adapters["C"]=lambda _: (_ for _ in ()).throw(RuntimeError("failed"))
+    observer=make_observer(adapters)
+    with pytest.raises(RuntimeError):
+        observer.process_transaction({"signature":"s1","received_ms":100},ev(),"s1",1,100)
