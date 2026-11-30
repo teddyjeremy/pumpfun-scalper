@@ -277,3 +277,8 @@ application are acceptance-tested.
 ### Discovery-task shutdown behavior update
 
 Shutdown now awaits outstanding automatic bounded range-discovery tasks before producing the recovery status report. This prevents the report from racing a still-running discovery request and ensures discovery failure telemetry has been emitted before the coordinator reports. This is not worker-queue draining: queued slots and unresolved recovery remain visible, and no completeness claim is made. Failure of a discovery RPC is telemetry-supervised and still requires a later reconciliation attempt.
+
+
+### Canonical envelope validation hardening
+
+The Sniper integrity audit flags wrong-type mint, payload-digest, and endpoint provenance fields. This diagnostic guard does not sanitize or transform payloads and does not make downstream strategy callbacks atomic. Validation errors remain recorded as integrity issues; observation readiness is unchanged.
