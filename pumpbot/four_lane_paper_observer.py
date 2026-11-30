@@ -82,8 +82,13 @@ class FourLanePaperObserver:
                 if adapter is None or not mint:
                     continue
                 entries = getattr(adapter, "entries", {})
+                rolling_state = getattr(adapter, "pending", {}).get(mint)
+                if not isinstance(rolling_state, dict) or not isinstance(rolling_state.get("window"), list):
+                    rolling_state = None
                 if side == "buy" and status in ("expired", "rejected"):
                     entries.pop(mint, None)
+                    if rolling_state is not None:
+                        rolling_state["buy_pending"] = False
                     if getattr(adapter, "open_mint", None) == mint:
                         adapter.open_mint = None
                 elif side == "buy" and status == "filled":
@@ -91,8 +96,13 @@ class FourLanePaperObserver:
                     if entry is not None:
                         entry["entry_price"] = outcome.get("price") or entry.get("entry_price")
                         entry["entry_ms"] = outcome.get("fill_ms", received_ms)
+                    if rolling_state is not None:
+                        rolling_state["buy_pending"] = False
                 elif side == "sell" and status == "filled":
                     entry = entries.pop(mint, None)
+                    if rolling_state is not None:
+                        rolling_state["buy_pending"] = False
+                        rolling_state["last_trade_ms"] = outcome.get("fill_ms", received_ms)
                     if getattr(adapter, "open_mint", None) == mint:
                         adapter.open_mint = None
                     if lane == "D" and entry and outcome.get("pnl_quote", 0.0) < 0:
@@ -133,6 +143,9 @@ class FourLanePaperObserver:
                         rejected.append({"lane": lane, "mint": intent.mint, "side": intent.side})
                         if intent.side == "buy":
                             getattr(self.adapters[lane], "entries", {}).pop(intent.mint, None)
+                            rolling_state = getattr(self.adapters[lane], "pending", {}).get(intent.mint)
+                            if isinstance(rolling_state, dict) and isinstance(rolling_state.get("window"), list):
+                                rolling_state["buy_pending"] = False
                             if getattr(self.adapters[lane], "open_mint", None) == intent.mint:
                                 self.adapters[lane].open_mint = None
                     else:
@@ -153,6 +166,9 @@ class FourLanePaperObserver:
             expired = wallet.expire_pending(now_ms)
             if expired and expired["side"] == "buy":
                 getattr(adapter, "entries", {}).pop(expired["mint"], None)
+                rolling_state = getattr(adapter, "pending", {}).get(expired["mint"])
+                if isinstance(rolling_state, dict) and isinstance(rolling_state.get("window"), list):
+                    rolling_state["buy_pending"] = False
                 if getattr(adapter, "open_mint", None) == expired["mint"]:
                     adapter.open_mint = None
             if wallet.pending is not None or wallet.position is None:
@@ -178,6 +194,10 @@ class FourLanePaperObserver:
     def _adapter_snapshot(adapter):
         fields = ("lane", "stake", "delay_ms", "expires_ms", "confirm_ms", "take_profit",
                   "stop_loss", "max_hold_ms", "min_buyers", "min_buy_sol", "min_move",
+                  "rolling_window_ms", "rolling_min_buyers", "rolling_min_buy_sol",
+                  "rolling_min_net_buy_sol", "rolling_max_sell_ratio", "rolling_min_move",
+                  "rolling_max_move", "rolling_min_transactions",
+                  "rolling_max_launch_age_seconds", "reentry_cooldown_ms",
                   "pending", "entries", "locked_wallets", "open_mint")
         def encode(value):
             if isinstance(value, set): return {"__set__": sorted(value)}
@@ -195,6 +215,10 @@ class FourLanePaperObserver:
             return value
         allowed = ("lane", "stake", "delay_ms", "expires_ms", "confirm_ms", "take_profit",
                    "stop_loss", "max_hold_ms", "min_buyers", "min_buy_sol", "min_move",
+                   "rolling_window_ms", "rolling_min_buyers", "rolling_min_buy_sol",
+                   "rolling_min_net_buy_sol", "rolling_max_sell_ratio", "rolling_min_move",
+                   "rolling_max_move", "rolling_min_transactions",
+                   "rolling_max_launch_age_seconds", "reentry_cooldown_ms",
                    "pending", "entries", "locked_wallets", "open_mint")
         if not isinstance(saved, dict) or any(k not in allowed or not hasattr(adapter, k) for k in saved):
             raise ValueError("adapter checkpoint fields invalid")

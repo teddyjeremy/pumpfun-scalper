@@ -64,6 +64,8 @@ def test_four_lane_wallet_converts_usd_stake_and_capital_to_sol(tmp_path):
     assert bot.four_lane_observer.adapters["A"].stake == pytest.approx(
         sniper_module.STAKE_USD / sniper_module.SOL_USD
     )
+    assert bot.four_lane_observer.adapters["A"].max_hold_ms == 10_000
+    assert bot.four_lane_observer.adapters["B"].max_hold_ms == sniper_module.MAX_HOLD_SECONDS * 1000
 
 
 def test_spot_sol_uses_virtual_curve_reserves():
