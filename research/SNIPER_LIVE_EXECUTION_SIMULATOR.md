@@ -272,3 +272,8 @@ A provider's getBlocks response is not independently validated against a second
 source. Partial callback effects remain ambiguous and quarantined. Paper observation
 remains NOT READY until ordered intake/reconciliation and crash-safe downstream
 application are acceptance-tested.
+
+
+### Discovery-task shutdown behavior update
+
+Shutdown now awaits outstanding automatic bounded range-discovery tasks before producing the recovery status report. This prevents the report from racing a still-running discovery request and ensures discovery failure telemetry has been emitted before the coordinator reports. This is not worker-queue draining: queued slots and unresolved recovery remain visible, and no completeness claim is made. Failure of a discovery RPC is telemetry-supervised and still requires a later reconciliation attempt.
