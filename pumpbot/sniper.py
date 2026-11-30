@@ -316,7 +316,8 @@ class Sniper:
             "cluster_portfolio_position": self.cluster_portfolio_position,
             "launches": {k: asdict(v) for k,v in self.launches.items()},
             "stats": self.stats, "transaction_sequence": self.transaction_sequence,
-            "lanes": self._lane_snapshot(),\n            "four_lane_observer": self.four_lane_observer.snapshot(),
+            "lanes": self._lane_snapshot(),
+            "four_lane_observer": self.four_lane_observer.snapshot(),
         }
         self.state_store.save(state)
 
@@ -326,8 +327,9 @@ class Sniper:
         required = {"wallet","open_mint","position","shadow_pending","shadow_positions",
                     "cluster_pending","cluster_positions","cluster_portfolio_pending",
                     "cluster_portfolio_position","launches","stats","transaction_sequence","lanes"}
-        if set(state) != required: raise RuntimeError("paper lane snapshot fields mismatch")
-        # Older checkpoints may predate the four-lane observer journal.\n        self.wallet=state["wallet"]
+        if not required.issubset(state): raise RuntimeError("paper lane snapshot fields mismatch")
+        # Restore legacy state and the isolated four-lane observer if available.
+        self.wallet=state["wallet"]
         self.open_mint=state["open_mint"]
         self.position=state["position"]
         for attr in ("shadow_pending","shadow_positions","cluster_pending","cluster_positions",
@@ -344,6 +346,8 @@ class Sniper:
         restore_lane(self.tx_lane,lanes["transaction_lane"])
         restore_lane(self.v2_lane,lanes["v2_lane"])
         restore_lane(self.v3_lane,lanes["v3_lane"])
+        if "four_lane_observer" in state:
+            self.four_lane_observer = FourLanePaperObserver.from_snapshot(state["four_lane_observer"], self.four_lane_observer.adapters)
         self.j.log("Restored paper lane state snapshot; event replay across partial callback boundaries remains quarantined by dispatch ledger.")
 
     def _trade_launch(self, c: Launch, ev: dict, signature: str, price: float, t: int):
