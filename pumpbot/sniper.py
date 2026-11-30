@@ -723,7 +723,7 @@ class Sniper:
             if now - p["entry_timestamp"] >= MAX_HOLD_SECONDS and p.get("last_price_sol"):
                 stale = max(0, int(now - p.get("last_price_timestamp", now)))
                 self._close_cluster(mint, p["last_price_sol"], int(now), 0, "timer", "time_cap_timer", stale)
-
+        self._persist_state()\n
     def _close_baseline_time_cap(self, stale_seconds: int, timestamp: int):
         p = self.position
         if not p:
