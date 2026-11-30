@@ -121,3 +121,37 @@ def test_wallet_snapshot_rejects_invalid_history_records():
     state["fills"]=[42]
     with pytest.raises(ValueError):
         VirtualWallet.from_snapshot(state)
+
+
+def test_order_ledger_records_pending_fill_and_terminal_status():
+    w=VirtualWallet("A",10)
+    assert w.submit(Intent("A","M","buy",1000,100,1))
+    assert w.orders[-1]["status"]=="pending"
+    buy=w.event(ev(),1100,10,"sig1")
+    assert buy["status"]=="filled"
+    assert w.orders[-1]["status"]=="filled"
+    assert w.orders[-1]["resolved_ms"]==1100
+
+
+def test_order_ledger_records_expiry_and_rejection():
+    w=VirtualWallet("A",10)
+    w.submit(Intent("A","M","buy",1000,100,1,expires_ms=100))
+    assert w.event(ev(),1201,10)["status"]=="expired"
+    assert w.orders[-1]["status"]=="expired"
+    w.submit(Intent("A","M","buy",1300,0,100))
+    assert w.event(ev(),1300,11)["status"]=="rejected"
+    assert w.orders[-1]["status"]=="rejected"
+
+
+def test_snapshot_rejects_pending_order_ledger_mismatch():
+    import pytest
+    state=VirtualWallet("A",10).snapshot()
+    state["orders"]=[{"status":"pending"}]
+    with pytest.raises(ValueError): VirtualWallet.from_snapshot(state)
+
+
+def test_snapshot_rejects_unknown_fields():
+    import pytest
+    state=VirtualWallet("A",10).snapshot()
+    state["unexpected"]=1
+    with pytest.raises(ValueError): VirtualWallet.from_snapshot(state)
