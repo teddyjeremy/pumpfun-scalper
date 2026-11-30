@@ -164,3 +164,30 @@ def test_adapters_factory_has_exact_four_lanes():
     assert set(ads) == {"A", "B", "C", "D"}
     for a in ads.values():
         assert callable(a)
+
+
+def test_adapter_state_snapshot_restores_pending_sets_and_portfolio_entry():
+    from pumpbot.four_lane_adapters import make_default_adapters
+    adapters = make_default_adapters()
+    adapters["A"].pending["M"] = {"signal_ms": 10, "signal_wallet": "w", "buyers": {"w", "w2"}}
+    adapters["A"].entries["M"] = {"entry_price": 2.0, "entry_ms": 10, "signal_wallet": "w", "signature": "s"}
+    adapters["A"].open_mint = "M"
+    adapters["D"].locked_wallets.add("bad-wallet")
+    observer = make_observer(adapters)
+    restored = FourLanePaperObserver.from_snapshot(observer.snapshot(), make_default_adapters())
+    a = restored.adapters["A"]
+    d = restored.adapters["D"]
+    assert a.pending["M"]["buyers"] == {"w", "w2"}
+    assert a.entries["M"]["entry_price"] == 2.0
+    assert a.open_mint == "M"
+    assert "bad-wallet" in d.locked_wallets
+
+
+def test_adapter_checkpoint_schema_v3_is_required_for_adapter_restore():
+    from pumpbot.four_lane_adapters import make_default_adapters
+    observer = make_observer(make_default_adapters())
+    snapshot = observer.snapshot()
+    assert snapshot["schema_version"] == 3
+    assert set(snapshot["adapters"]) == set("ABCD")
+    restored = FourLanePaperObserver.from_snapshot(snapshot, make_default_adapters())
+    assert restored.sequence == observer.sequence
