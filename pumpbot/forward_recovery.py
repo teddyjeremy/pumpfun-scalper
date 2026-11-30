@@ -290,8 +290,15 @@ class ForwardSlotRecovery:
                             self.overflow_backlog.add(next_slot)
 
     async def stop(self):
-        """Report queued slots; do not silently claim they were recovered."""
+        """Drain automatic range-discovery tasks before reporting shutdown state.
+
+        This does not drain the slot worker queue or declare coverage complete.
+        It only ensures discovery requests scheduled by notifications have settled.
+        """
         self.stopping = True
+        discovery_tasks = list(self._auto_reconcile_tasks)
+        if discovery_tasks:
+            await asyncio.gather(*discovery_tasks, return_exceptions=True)
         queued = list(self.queue._queue)
         unresolved = sorted(set(queued) | self.pending_slots | self.unresolved_slots)
         if unresolved:
@@ -305,6 +312,7 @@ class ForwardSlotRecovery:
             "queue_capacity": self.queue.maxsize,
             "coverage": self.coverage.snapshot() if self.coverage else None,
             "overflow_backlog": sorted(self.overflow_backlog),
+            "automatic_reconciliation_pending": sorted(self._auto_reconcile_ranges),
         }
 
     def _schedule_auto_reconcile(self, start_slot: int, end_slot: int):
