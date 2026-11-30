@@ -141,6 +141,16 @@ class ForwardSlotRecovery:
 
     async def run(self):
         """Drain queued slots until cancelled; RPC work never blocks feed intake."""
+        # Seed persisted unresolved slots before waiting for fresh notifications.
+        while self.overflow_backlog and not self.queue.full():
+            seed = min(self.overflow_backlog)
+            self.overflow_backlog.discard(seed)
+            try:
+                self.queue.put_nowait(seed)
+                self.pending_slots.add(seed)
+            except asyncio.QueueFull:
+                self.overflow_backlog.add(seed)
+                break
         while True:
             slot = await self.queue.get()
             self.in_flight_slot = slot
