@@ -191,3 +191,92 @@ def test_adapter_checkpoint_schema_v3_is_required_for_adapter_restore():
     assert set(snapshot["adapters"]) == set("ABCD")
     restored = FourLanePaperObserver.from_snapshot(snapshot, make_default_adapters())
     assert restored.sequence == observer.sequence
+
+
+def test_default_multi_buyer_lanes_require_positive_flow_volume_and_no_creator_sell():
+    from pumpbot.four_lane_adapters import make_default_adapters
+    adapters = make_default_adapters(stake=1.0, delay_ms=10, min_buyers=2, min_buy_sol=0.5)
+    base = {"mint":"M", "signature":"s", "received_ms":100, "buyer_count":2,
+            "first_buyer_wallet":"w1", "buyer_wallets":["w1","w2"],
+            "buy_sol":1.0, "net_buy_sol":0.8, "creator_sell":False,
+            "final_price_sol":1e-8}
+    for lane in ("A", "B", "D"):
+        assert list(adapters[lane]({**base, "net_buy_sol":0.0}) or []) == []
+        assert list(adapters[lane]({**base, "buy_sol":0.1}) or []) == []
+        assert list(adapters[lane]({**base, "creator_sell":True}) or []) == []
+        assert len(list(adapters[lane](base) or [])) == 1
+
+
+def test_lane_c_missing_intra_transaction_move_fails_closed():
+    from pumpbot.four_lane_adapters import LaneCAdapter
+    lane = LaneCAdapter(stake=1.0, delay_ms=10)
+    signal = {"mint":"M", "signature":"s1", "received_ms":100, "buyer_count":2,
+              "buy_sol":1.0, "net_buy_sol":0.8, "creator_sell":False,
+              "final_price_sol":1e-8, "intra_transaction_price_move":0.06}
+    confirm_missing_move = {**signal, "signature":"s2", "received_ms":200,
+                            "intra_transaction_price_move":None}
+    assert lane(signal) is None
+    assert lane(confirm_missing_move) is None
+    assert "M" in lane.pending
+
+
+def test_lane_state_reconciles_only_after_virtual_order_outcomes():
+    class StatefulAdapter:
+        def __init__(self, lane):
+            self.lane = lane
+            self.entries = {"M": {"entry_price": 1.0, "entry_ms": 100, "signal_wallet": "bad"}}
+            self.open_mint = "M"
+            self.locked_wallets = set()
+        def __call__(self, summary):
+            return None
+
+    adapters = {lane: (StatefulAdapter(lane) if lane == "D" else (lambda _: None))
+                for lane in "ABCD"}
+    observer = make_observer(adapters)
+    wallet = observer.coordinator.wallets["D"]
+    assert observer.coordinator.submit(Intent("D", "M", "buy", 100, 1, 1.0, expires_ms=1))
+    expired = observer.process_transaction(
+        {"signature":"expired","received_ms":103}, ev(), "expired", 1, 103
+    )
+    assert expired["execution"]["outcomes"][0]["status"] == "expired"
+    assert "M" not in adapters["D"].entries
+    assert adapters["D"].open_mint is None
+
+    # A fresh D position is only cleared and wallet-locked after its sell fills.
+    assert observer.coordinator.submit(Intent("D", "M", "buy", 104, 1, 1.0))
+    observer.process_transaction({"signature":"buy-fill","received_ms":105}, ev(), "buy-fill", 2, 105)
+    adapters["D"].entries["M"] = {"entry_price":1.0,"entry_ms":105,"signal_wallet":"bad"}
+    adapters["D"].open_mint = "M"
+    assert wallet.position is not None
+    assert observer.coordinator.submit(Intent("D", "M", "sell", 106, 1, 0.0))
+    sold = observer.process_transaction({"signature":"sell-fill","received_ms":107}, ev(), "sell-fill", 3, 107)
+    assert sold["execution"]["outcomes"][0]["status"] == "filled"
+    assert "M" not in adapters["D"].entries
+    assert adapters["D"].open_mint is None
+    assert "bad" in adapters["D"].locked_wallets
+
+
+def test_four_lane_timer_submits_one_max_hold_exit_without_new_token_summary():
+    from pumpbot.four_lane_adapters import make_default_adapters
+    adapters = make_default_adapters(stake=1.0, delay_ms=10, max_hold_ms=10)
+    observer = make_observer(adapters)
+    wallet = observer.coordinator.wallets["A"]
+    assert observer.coordinator.submit(Intent("A", "M", "buy", 100, 1, 1.0))
+    observer.process_transaction({"signature":"buy","received_ms":101}, ev(), "buy", 1, 101)
+    adapters["A"].entries["M"] = {"entry_price":1.0,"entry_ms":101,"signal_wallet":"w"}
+    adapters["A"].open_mint = "M"
+    first = observer.timer_tick(112)
+    second = observer.timer_tick(113)
+    assert len(first) == 1
+    assert first[0]["trigger"] == "time_cap_timer"
+    assert second == []
+    assert wallet.pending is not None and wallet.pending.side == "sell"
+
+
+def test_timer_expires_unfilled_buy_without_waiting_for_another_trade():
+    observer = make_observer()
+    wallet = observer.coordinator.wallets["A"]
+    assert observer.coordinator.submit(Intent("A", "M", "buy", 100, 1, 1.0, expires_ms=1))
+    observer.timer_tick(103)
+    assert wallet.pending is None
+    assert wallet.orders[-1]["status"] == "expired"

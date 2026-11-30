@@ -7,7 +7,7 @@ They never sign or submit real transactions.
 
 Lane definitions (research shortlist):
   A — multi-buyer cluster with one shared portfolio-level position constraint
-  B — multi-buyer cluster with independent per-mint positions
+  B — multi-buyer cluster with a single funded position and per-mint candidate state
   C — high-conviction confirmation (buyer count / volume / positive flow)
   D — multi-buyer portfolio with wallet-loss guard (locks a signal wallet after a loss)
 
@@ -50,6 +50,7 @@ class _BaseMultiBuyer:
         stop_loss: float = DEFAULT_STOP_LOSS,
         max_hold_ms: int = DEFAULT_MAX_HOLD_MS,
         min_buyers: int = DEFAULT_MIN_BUYERS,
+        min_buy_sol: float = DEFAULT_MIN_BUY_SOL,
     ):
         self.lane = lane
         self.stake = stake
@@ -60,6 +61,7 @@ class _BaseMultiBuyer:
         self.stop_loss = stop_loss
         self.max_hold_ms = max_hold_ms
         self.min_buyers = min_buyers
+        self.min_buy_sol = min_buy_sol
         self.pending: dict[str, dict] = {}  # mint -> signal state
         self.entries: dict[str, dict] = {}  # mint -> entry record (for exits)
         self.locked_wallets: set[str] = set()
@@ -83,7 +85,6 @@ class _BaseMultiBuyer:
             reason = "time_cap"
         if reason is None:
             return []
-        self.entries.pop(mint, None)
         return [
             Intent(
                 self.lane,
@@ -121,15 +122,16 @@ class LaneAAdapter(_BaseMultiBuyer):
         # Exit path first
         exits = self._maybe_exit(summary)
         if exits:
-            if self.open_mint == mint:
-                self.open_mint = None
             return exits
 
         if self.open_mint is not None:
             return None  # portfolio constraint
 
         buyers = summary.get("buyer_count") or 0
-        if buyers < self.min_buyers:
+        if (buyers < self.min_buyers or
+            (summary.get("buy_sol") or 0.0) < self.min_buy_sol or
+            (summary.get("net_buy_sol") or 0.0) <= 0 or
+            bool(summary.get("creator_sell"))):
             # Start or refresh pending signal
             if buyers >= 1 and summary.get("first_buyer_wallet"):
                 self.pending[mint] = {
@@ -161,7 +163,7 @@ class LaneAAdapter(_BaseMultiBuyer):
 
 
 class LaneBAdapter(_BaseMultiBuyer):
-    """Independent per-mint positions."""
+    """Per-mint candidate selection constrained by its single virtual wallet."""
 
     def __init__(self, **kwargs):
         super().__init__("B", **kwargs)
@@ -174,11 +176,14 @@ class LaneBAdapter(_BaseMultiBuyer):
         if exits:
             return exits
 
-        if mint in self.entries:
-            return None
+        if self.entries:
+            return None  # one funded position per lane wallet
 
         buyers = summary.get("buyer_count") or 0
-        if buyers < self.min_buyers:
+        if (buyers < self.min_buyers or
+            (summary.get("buy_sol") or 0.0) < self.min_buy_sol or
+            (summary.get("net_buy_sol") or 0.0) <= 0 or
+            bool(summary.get("creator_sell"))):
             if buyers >= 1 and summary.get("first_buyer_wallet"):
                 self.pending[mint] = {
                     "signal_ms": summary["received_ms"],
@@ -254,7 +259,6 @@ class LaneCAdapter:
                 elif held >= self.max_hold_ms:
                     reason = "time_cap"
                 if reason:
-                    self.entries.pop(mint, None)
                     return [
                         Intent(
                             "C",
@@ -272,7 +276,7 @@ class LaneCAdapter:
         buyers = summary.get("buyer_count") or 0
         buy_sol = summary.get("buy_sol") or 0.0
         net = summary.get("net_buy_sol") or 0.0
-        move = summary.get("intra_transaction_price_move") or 0.0
+        move = summary.get("intra_transaction_price_move")
         creator_sell = summary.get("creator_sell")
 
         # Signal: first multi-buyer with positive flow
@@ -299,7 +303,8 @@ class LaneCAdapter:
             and buy_sol >= self.min_buy_sol
             and net > 0
             and not creator_sell
-            and (move is None or move >= self.min_move)
+            and move is not None
+            and move >= self.min_move
         ):
             self.pending.pop(mint, None)
             self.entries[mint] = {
@@ -347,11 +352,6 @@ class LaneDAdapter(LaneAAdapter):
                 elif held >= self.max_hold_ms:
                     reason = "time_cap"
                 if reason:
-                    self.entries.pop(mint, None)
-                    if self.open_mint == mint:
-                        self.open_mint = None
-                    if reason in ("stop_loss", "time_cap") and entry.get("signal_wallet"):
-                        self.locked_wallets.add(entry["signal_wallet"])
                     return [
                         Intent(
                             "D",
@@ -370,7 +370,10 @@ class LaneDAdapter(LaneAAdapter):
             return None
 
         buyers = summary.get("buyer_count") or 0
-        if buyers < self.min_buyers:
+        if (buyers < self.min_buyers or
+            (summary.get("buy_sol") or 0.0) < self.min_buy_sol or
+            (summary.get("net_buy_sol") or 0.0) <= 0 or
+            bool(summary.get("creator_sell"))):
             if buyers >= 1 and summary.get("first_buyer_wallet"):
                 self.pending[mint] = {
                     "signal_ms": summary["received_ms"],

@@ -264,7 +264,28 @@ class Sniper:
             tx_summary["feed_latency_seconds"] = round(received_at - tx_summary["timestamp"], 6)
             self.j.write("sniper_transactions", tx_summary)
             self.v2_lane.process(tx_summary)  # selected signal-confirmation-execution strategy only.
-        # Do not dispatch parallel A-D strategies during this selected-strategy observation.
+        # Dispatch the same canonical confirmed transaction to all four isolated
+        # paper lanes. Keep the original feed receive time in the journal, but
+        # provide a strictly monotonic processing clock to the observer: callback
+        # arrival timestamps can regress by a few milliseconds during recovery.
+        dispatch_received_ms = max(received_ms, self.four_lane_observer.last_received_ms + 1)
+        dispatch_slot = max(int(slot or 0), self.four_lane_observer.last_slot)
+        if dispatch_slot <= 0:
+            raise ValueError("four-lane paper dispatch requires a confirmed positive slot")
+        four_lane_result = self.four_lane_observer.process_canonical_transaction(
+            events, self.launches, str(signature or ""), dispatch_slot, dispatch_received_ms
+        )
+        self.j.write("sniper_four_lane_dispatch", {
+            "signature": str(signature or ""), "source_slot": int(slot or 0),
+            "dispatch_slot": dispatch_slot, "source_received_ms": received_ms,
+            "dispatch_received_ms": dispatch_received_ms,
+            "observer_sequence": four_lane_result["sequence"],
+            "summaries_processed": four_lane_result["summaries_processed"],
+            "submitted": four_lane_result["submitted"],
+            "rejected": four_lane_result["rejected"],
+            "execution_status": four_lane_result["execution"].get("status"),
+            "applied_transactions": self.four_lane_observer.coordinator.applied_transactions,
+        })
         self._persist_state()
 
 
@@ -690,6 +711,7 @@ class Sniper:
     def timer_tick(self, now: float | None = None):
         """Apply max-hold exits even if a token receives no further transactions."""
         now = time.time() if now is None else now
+        self.four_lane_observer.timer_tick(int(now * 1000))
         self.tx_lane.timer_tick(now)
         self.v2_lane.timer_tick(now)
         self.v3_lane.timer_tick(now)
@@ -837,6 +859,18 @@ class Sniper:
                 },
                 "latency_lane_locked_wallet_counts": {
                     lane.prefix: len(lane.locked_wallets) for lane in self.latency_lanes
+                },
+                "four_lane_observer_at_shutdown": {
+                    "sequence": self.four_lane_observer.sequence,
+                    "last_slot": self.four_lane_observer.last_slot,
+                    "last_received_ms": self.four_lane_observer.last_received_ms,
+                    "applied_transactions": self.four_lane_observer.coordinator.applied_transactions,
+                    "duplicate_transactions": self.four_lane_observer.coordinator.duplicate_transactions,
+                    "conflicts": self.four_lane_observer.coordinator.conflicts,
+                    "lanes": {
+                        lane: self.four_lane_observer.coordinator.wallets[lane].summary()
+                        for lane in self.four_lane_observer.REQUIRED_LANES
+                    },
                 },
                 "transaction_lane_position_at_shutdown": self.tx_lane.position,
                 "transaction_lane_pending_count_at_shutdown": len(self.tx_lane.pending),
