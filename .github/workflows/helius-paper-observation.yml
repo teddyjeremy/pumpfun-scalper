@@ -1,4 +1,4 @@
-name: Helius 1-hour SNIPER paper observation
+name: Helius selected three-transaction paper observation
 
 on:
   workflow_dispatch:
@@ -62,7 +62,7 @@ jobs:
           pytest -q
           python -m compileall -q pumpbot scripts
 
-      - name: Run the four-lane launch sniper on live confirmed feed in PAPER mode
+      - name: Run selected three-transaction sniper on live confirmed feed in PAPER mode
         shell: bash
         run: |
           discovery_seconds=$((${{ inputs.duration_minutes }} * 60))
@@ -70,7 +70,7 @@ jobs:
           timeout_seconds=$((total_seconds + 120))
           export SNIPER_DISCOVERY_SECONDS="$discovery_seconds"
           export SNIPER_TAIL_SECONDS=600
-          echo "Starting pumpbot.sniper (four-lane observer A-D), not pumpbot.bot scalper."
+          echo "Starting selected signal-confirmation-execution sniper. Paper only."
           timeout --signal=INT --kill-after=120s "${timeout_seconds}s" python -m pumpbot.sniper
 
       - name: Generate sniper observation report

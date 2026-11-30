@@ -23,7 +23,7 @@ def create_event():
 def trade_event(ts, *, buy=True, price_mult=1.0, user=BUYER):
     return ("trade", {
         "mint": MINT, "timestamp": ts, "creator": CREATOR, "user": user,
-        "is_buy": buy, "quote_mint": "SOL", "sol_amount": 100_000_000,
+        "is_buy": buy, "quote_mint": "SOL", "sol_amount": 1_000_000_000,
         "token_amount": 1_000_000, "virtual_sol_reserves": int(40e9 * price_mult),
         "virtual_token_reserves": 800_000_000_000_000, "fee_bps": 100,
     })
