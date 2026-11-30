@@ -71,6 +71,10 @@ class ForwardSlotRecovery:
             "ledger_duplicates": 0, "ledger_quarantines": 0, "ledger_conflicts": 0,
         }
         self.stopping = False
+        self.highest_notified_slot: int | None = None
+        self._auto_reconcile_tasks: set[asyncio.Task] = set()
+        self._auto_reconcile_ranges: set[tuple[int, int]] = set()
+        self.auto_reconcile_max_range = 1000
 
     def _emit(self, status: str, **fields):
         if self.telemetry:
@@ -89,6 +93,15 @@ class ForwardSlotRecovery:
         if not signature:
             self._emit("notification_missing_signature", slot=slot)
             return
+        previous_high = self.highest_notified_slot
+        self.highest_notified_slot = max(slot, previous_high or slot)
+        # Slot jumps are hints: enumerate produced confirmed slots, not empty slot numbers.
+        if previous_high is not None and slot > previous_high + 1:
+            gap_start, gap_end = previous_high + 1, slot - 1
+            while gap_start <= gap_end:
+                chunk_end = min(gap_end, gap_start + self.auto_reconcile_max_range - 1)
+                self._schedule_auto_reconcile(gap_start, chunk_end)
+                gap_start = chunk_end + 1
         self.observations[str(signature)] = {
             "received_at": float(received_at),
             "source_endpoint": str(source_endpoint or ""),
@@ -277,8 +290,15 @@ class ForwardSlotRecovery:
                             self.overflow_backlog.add(next_slot)
 
     async def stop(self):
-        """Report queued slots; do not silently claim they were recovered."""
+        """Drain automatic range-discovery tasks before reporting shutdown state.
+
+        This does not drain the slot worker queue or declare coverage complete.
+        It only ensures discovery requests scheduled by notifications have settled.
+        """
         self.stopping = True
+        discovery_tasks = list(self._auto_reconcile_tasks)
+        if discovery_tasks:
+            await asyncio.gather(*discovery_tasks, return_exceptions=True)
         queued = list(self.queue._queue)
         unresolved = sorted(set(queued) | self.pending_slots | self.unresolved_slots)
         if unresolved:
@@ -292,7 +312,29 @@ class ForwardSlotRecovery:
             "queue_capacity": self.queue.maxsize,
             "coverage": self.coverage.snapshot() if self.coverage else None,
             "overflow_backlog": sorted(self.overflow_backlog),
+            "automatic_reconciliation_pending": sorted(self._auto_reconcile_ranges),
         }
+
+    def _schedule_auto_reconcile(self, start_slot: int, end_slot: int):
+        key = (start_slot, end_slot)
+        if key in self._auto_reconcile_ranges:
+            return
+        self._auto_reconcile_ranges.add(key)
+        task = asyncio.create_task(self._auto_reconcile(start_slot, end_slot))
+        self._auto_reconcile_tasks.add(task)
+        task.add_done_callback(self._auto_reconcile_tasks.discard)
+
+    async def _auto_reconcile(self, start_slot: int, end_slot: int):
+        try:
+            result = await self.reconcile_range(start_slot, end_slot, max_range=self.auto_reconcile_max_range)
+            self._emit("automatic_slot_gap_reconciliation", **result)
+        except Exception as exc:
+            # Failed range discovery cannot establish which slots were produced.
+            self._emit("automatic_slot_gap_reconciliation_failed", start_slot=start_slot,
+                       end_slot=end_slot, error_type=type(exc).__name__, error=str(exc),
+                       action="requires_supervised_range_retry")
+        finally:
+            self._auto_reconcile_ranges.discard((start_slot, end_slot))
 
     async def reconcile_range(self, start_slot: int, end_slot: int, *, max_range: int = 1000):
         """Discover produced slots in a bounded confirmed RPC range and queue them.

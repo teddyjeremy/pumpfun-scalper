@@ -48,3 +48,11 @@ def test_invalid_event_type_and_wrong_numeric_types_are_flagged():
         "missing_or_invalid_slot", "invalid_receive_time",
         "invalid_event_index", "invalid_event_type",
     }
+
+
+def test_envelope_metadata_types_are_validated():
+    a = EventIntegrityAudit()
+    e = Envelope("sig", 1, 100, 0, "trade", mint=123, payload_digest=None, source_endpoint=9)
+    assert set(a.ingest(e)["issues"]) == {
+        "invalid_mint", "invalid_payload_digest", "invalid_source_endpoint"
+    }
