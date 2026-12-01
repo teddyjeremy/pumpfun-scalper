@@ -91,6 +91,10 @@ jobs:
         if: always()
         run: python scripts/sniper_first30_cohort.py --data-dir ./data --out ./report
 
+      - name: Build reserve-based execution and feed calibration
+        if: always()
+        run: python scripts/sniper_execution_calibration.py --data-dir ./data --out ./report
+
       - name: Replay execution-quality ablations
         if: always()
         run: python -m pumpbot.execution_filter_replay --data-dir ./data --out ./report
