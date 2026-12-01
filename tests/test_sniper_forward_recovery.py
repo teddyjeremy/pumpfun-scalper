@@ -410,3 +410,57 @@ def test_persisted_failed_gap_barrier_blocks_later_slot_after_restart(tmp_path):
         assert report["failed_reconciliation_ranges"] == [(11, 12)]
 
     asyncio.run(scenario())
+
+
+def test_graceful_stop_drains_queue_and_overflow_backlog_before_return():
+    async def scenario():
+        recovered = []
+        coordinator = forward_recovery.ForwardSlotRecovery(
+            "test-key", lambda events, signature, slot, *args: recovered.append(slot),
+            fetcher=lambda slot, *args, **kwargs: {"transactions": []},
+            max_pending_slots=1,
+        )
+        coordinator.enqueue([], "sig-1", 1, 1.0)
+        coordinator.enqueue([], "sig-2", 2, 2.0)
+        coordinator.enqueue([], "sig-3", 3, 3.0)
+        worker = asyncio.create_task(coordinator.run())
+        try:
+            report = await asyncio.wait_for(
+                coordinator.stop(drain_timeout_seconds=2.0), timeout=3.0
+            )
+            assert recovered == [1, 2, 3]
+            assert report["slots_recovered"] == 3
+            assert report["overflow_backlog"] == []
+            assert report["unresolved_slots_at_shutdown"] == []
+            assert report["drain_timed_out"] is False
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+def test_failed_gap_barrier_keeps_deferred_slot_without_requeue_spin():
+    async def scenario():
+        coordinator = forward_recovery.ForwardSlotRecovery(
+            "test-key", lambda *args: None,
+            fetcher=lambda *args, **kwargs: {"transactions": []},
+            max_pending_slots=1,
+        )
+        coordinator._failed_auto_reconcile_ranges.add((10, 12))
+        coordinator.enqueue([], "sig-13", 13, 1.0)
+        worker = asyncio.create_task(coordinator.run())
+        try:
+            for _ in range(100):
+                if 13 in coordinator.overflow_backlog:
+                    break
+                await asyncio.sleep(0.01)
+            report = await coordinator.stop(drain_timeout_seconds=1.0)
+            assert report["overflow_backlog"] == [13]
+            assert report["unresolved_slots_at_shutdown"] == [13]
+            assert report["drain_timed_out"] is False
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
+    asyncio.run(scenario())
