@@ -82,6 +82,7 @@ class Sniper:
         self.cfg = cfg
         self.started = time.time()
         self.j = Journal(cfg.data_dir, "sniper")
+        self.j.log(f"Paper wallet conversion snapshot: SOL/USD=${SOL_USD:.6f}; stake=${STAKE_USD:.2f}; starting wallet=${START_WALLET_USD:.2f}")
         self.event_audit = EventIntegrityAudit()
         # Isolated four-lane paper execution path (causal Intents + virtual wallets).
         # Runs in parallel with legacy research lanes; never signs or submits.
