@@ -78,7 +78,7 @@ class Feed:
         backoff = 1
         while True:
             try:
-                async with websockets.connect(url, max_size=2 ** 24, ping_interval=20, ping_timeout=20, close_timeout=5) as ws:
+                async with websockets.connect(url, max_size=2 ** 24, ping_interval=20, ping_timeout=60, close_timeout=10) as ws:
                     await ws.send(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "logsSubscribe",
                                               "params": [{"mentions": [PUMP_PROGRAM]}, {"commitment": "processed"}]}))
                     now = time.time()
