@@ -69,7 +69,7 @@ class _BaseMultiBuyer:
     def _maybe_exit(self, summary: dict) -> list[Intent]:
         mint = summary["mint"]
         entry = self.entries.get(mint)
-        if not entry:
+        if not entry or entry.get("order_pending"):
             return []
         price = summary.get("final_price_sol") or 0.0
         if not price or not entry.get("entry_price"):
@@ -350,6 +350,8 @@ class LaneCAdapter:
         # Exit
         entry = self.entries.get(mint)
         if entry:
+            if entry.get("order_pending"):
+                return None
             price = summary.get("final_price_sol") or 0.0
             if price and entry.get("entry_price"):
                 move = price / entry["entry_price"] - 1.0
@@ -443,6 +445,8 @@ class LaneDAdapter(LaneAAdapter):
             return None
         entry = self.entries.get(mint)
         if entry:
+            if entry.get("order_pending"):
+                return None
             price = summary.get("final_price_sol") or 0.0
             if price and entry.get("entry_price"):
                 move = price / entry["entry_price"] - 1.0
