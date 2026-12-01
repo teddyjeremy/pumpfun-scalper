@@ -886,9 +886,11 @@ class Sniper:
         finally:
             feed_task.cancel()
             await asyncio.gather(feed_task, return_exceptions=True)
+            # Stop feed intake first, then let confirmed-slot recovery drain
+            # its queue and deferred overflow backlog within the graceful buffer.
+            recovery_report = await recovery.stop(drain_timeout_seconds=120.0)
             recovery_task.cancel()
             await asyncio.gather(recovery_task, return_exceptions=True)
-            recovery_report = await recovery.stop()
             self.j.write("sniper_forward_recovery_shutdown", recovery_report)
             # Persist final observer and lane state after recovery has stopped.
             self._persist_state()
