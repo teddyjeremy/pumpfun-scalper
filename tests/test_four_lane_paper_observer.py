@@ -523,29 +523,36 @@ def test_adapter_does_not_resubmit_exit_while_sell_order_is_pending():
     assert wallets["B"].position is None
 
 
-def test_lane_a_early_flow_enters_with_two_buyers_before_large_momentum():
+def test_lane_a_two_buyers_enters_at_8_to_15pct_momentum():
     from pumpbot.four_lane_adapters import LaneAAdapter
 
     lane = LaneAAdapter(stake=0.01, delay_ms=10)
     base = {
-        "mint": "EARLY", "received_ms": 1000, "t_plus": 8,
+        "mint": "MOMENTUM", "received_ms": 1000, "t_plus": 8,
         "buy_sol": 0.06, "sell_sol": 0.0, "net_buy_sol": 0.06,
         "creator_buy": False, "creator_sell": False,
     }
     first = {
-        **base, "signature": "e1", "buyer_wallets": ["w1"],
+        **base, "signature": "m1", "buyer_wallets": ["w1"],
         "first_event_price_sol": 1.0e-8, "final_price_sol": 1.02e-8,
     }
     second = {
-        **base, "signature": "e2", "received_ms": 1200,
+        **base, "signature": "m2", "received_ms": 1200,
         "buyer_wallets": ["w2"],
-        "first_event_price_sol": 1.03e-8, "final_price_sol": 1.05e-8,
+        "first_event_price_sol": 1.03e-8, "final_price_sol": 1.12e-8,
     }
     assert lane(first) is None
     intents = list(lane(second) or [])
     assert len(intents) == 1
     assert intents[0].side == "buy"
-    assert intents[0].trigger == "rolling_early_flow_1s_2buyers_1to8pct"
+    assert intents[0].trigger == "rolling_flow_1s_2buyers_8to15pct"
     assert lane.rolling_min_buyers == 2
-    assert lane.rolling_min_move == 0.01
-    assert lane.rolling_max_move == 0.08
+    assert lane.rolling_min_move == 0.08
+    assert lane.rolling_max_move == 0.15
+
+    # The replay rejected the 1-8% expansion: do not enter before the
+    # historically stronger 8% momentum threshold.
+    early_lane = LaneAAdapter(stake=0.01, delay_ms=10)
+    early = {**second, "mint": "TOO_EARLY", "final_price_sol": 1.05e-8}
+    assert early_lane(first) is None
+    assert early_lane(early) is None
