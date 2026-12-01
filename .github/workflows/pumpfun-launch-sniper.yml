@@ -87,6 +87,10 @@ jobs:
         if: always()
         run: python scripts/sniper_report.py --data-dir ./data --out ./report
 
+      - name: Build all-launch first-30-second cohort and wallet research
+        if: always()
+        run: python scripts/sniper_first30_cohort.py --data-dir ./data --out ./report
+
       - name: Replay execution-quality ablations
         if: always()
         run: python -m pumpbot.execution_filter_replay --data-dir ./data --out ./report
