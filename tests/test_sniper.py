@@ -331,3 +331,38 @@ def test_recovered_launch_is_kept_when_chain_creation_was_inside_discovery_hour(
     assert len(launches) == 1
     assert launches[0]["created_at"] == chain_created_at
     assert launches[0]["decision"] == "watching"
+
+
+def test_confirmed_recovery_delay_gates_strategy_even_when_websocket_arrival_was_fresh(tmp_path):
+    bot = make_sniper(tmp_path)
+    now = int(bot.started)
+    create = dict(create_event()[1], timestamp=now)
+    bot.on_events([("create", create)], "fresh-create", 1, bot.started)
+
+    stale = [
+        dict(trade_event(now + 1, user=BUYER)[1], sol_amount=300_000_000),
+        dict(trade_event(now + 1, user=BUYER2)[1], sol_amount=300_000_000),
+    ]
+    applied_before = bot.four_lane_observer.coordinator.applied_transactions
+    bot.on_events(
+        [("trade", event) for event in stale],
+        "delayed-confirmed-signal",
+        2,
+        bot.started + 1,
+        recovery_metadata={
+            "confirmed_at_ms": int((bot.started + 10) * 1000),
+            "was_observed_processed": True,
+        },
+    )
+
+    assert bot.four_lane_observer.coordinator.applied_transactions == applied_before
+    assert bot.v2_lane.pending == {}
+    assert bot.stale_transaction_skips == 1
+    stale_row = bot.j.read_kind("sniper_stale_transactions")[-1]
+    assert stale_row["source_feed_age_seconds"] == pytest.approx(0.0, abs=0.01)
+    assert stale_row["feed_age_seconds"] == pytest.approx(9.0, abs=0.01)
+
+    summary = bot.j.read_kind("sniper_transactions")[-1]
+    assert summary["feed_latency_seconds"] == pytest.approx(0.0, abs=0.01)
+    assert summary["processing_latency_seconds"] == pytest.approx(9.0, abs=0.01)
+    assert summary["observed_at_epoch"] == pytest.approx(bot.started + 10, abs=0.01)
