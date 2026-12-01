@@ -215,6 +215,15 @@ def main():
         read_jsonl(os.path.join(args.data_dir, "sniper_feed_telemetry_sniper.jsonl")),
         args.sol_usd,
     )
+    snapshot_path = os.path.join(args.data_dir, "sol_usd_snapshot.json")
+    if os.path.exists(snapshot_path):
+        with open(snapshot_path, encoding="utf-8") as snapshot_file:
+            report["sol_usd_snapshot"] = json.load(snapshot_file)
+        snapshot_price = number(report["sol_usd_snapshot"].get("sol_usd"))
+        if snapshot_price is None or abs(snapshot_price - args.sol_usd) > 1e-6:
+            raise SystemExit("SOL/USD snapshot does not match the calibration assumption")
+    else:
+        report["sol_usd_snapshot"] = {"sol_usd": args.sol_usd, "source": "no live snapshot file"}
     with open(os.path.join(args.out, "sniper_execution_calibration.json"), "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, sort_keys=True)
     with open(os.path.join(args.out, "sniper_execution_calibration.md"), "w", encoding="utf-8") as f:
