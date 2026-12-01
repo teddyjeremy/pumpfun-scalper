@@ -24,8 +24,9 @@ def test_gap_discovery_dispatches_discovered_slots_before_triggering_slot(monkey
                                       max_pending_slots=16, max_fetch_concurrency=4,
                                       retry_base_seconds=0)
         worker = asyncio.create_task(recovery.run())
-        recovery.enqueue([], "sig-10", 10, 1.0)
-        recovery.enqueue([], "sig-13", 13, 2.0)
+        recovery.enqueue([], "sig-10", 10, 1.0, "provider")
+        recovery.note_feed_reconnect("provider", 10)
+        recovery.enqueue([], "sig-13", 13, 2.0, "provider")
         try:
             for _ in range(300):
                 if recovery.stats["slots_recovered"] >= 4:
@@ -92,8 +93,9 @@ def test_failed_gap_barrier_survives_restart_and_blocks_backlog(tmp_path, monkey
                                    coverage_path=coverage_path, max_pending_slots=16,
                                    retry_base_seconds=0)
         worker = asyncio.create_task(first.run())
-        first.enqueue([], "sig-10", 10, 1.0)
-        first.enqueue([], "sig-13", 13, 2.0)
+        first.enqueue([], "sig-10", 10, 1.0, "provider")
+        first.note_feed_reconnect("provider", 10)
+        first.enqueue([], "sig-13", 13, 2.0, "provider")
         try:
             for _ in range(100):
                 if (11, 12) in first._failed_auto_reconcile_ranges:
