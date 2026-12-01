@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
 """Causal replay of the four paper lanes over the recorded actionable feed sequence."""
 from __future__ import annotations
-import argparse, json, os
+import argparse, json, os, sys
 from collections import defaultdict
+
+# Running this file as ``python scripts/...`` puts scripts/ rather than the
+# repository root on sys.path. Make package imports deterministic in CI.
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
 from pumpbot.four_lane_adapters import make_default_adapters
 from pumpbot.four_lane_paper_observer import FourLanePaperObserver
 from pumpbot.live_exec_sim import VirtualWallet
