@@ -20,10 +20,12 @@ PUMP_PROGRAM = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
 
 
 class Feed:
-    def __init__(self, urls: list[str], on_events, log=print, on_telemetry=None, include_source_metadata=False):
+    def __init__(self, urls: list[str], on_events, log=print, on_telemetry=None,
+                 include_source_metadata=False, on_reconnect=None):
         self.urls, self.on_events, self.log = urls, on_events, log
         self.on_telemetry = on_telemetry
         self.include_source_metadata = include_source_metadata
+        self.on_reconnect = on_reconnect
         self.seen: OrderedDict = OrderedDict()
         self.last_msg: dict[str, float] = {}
         self.msgs: dict[str, int] = {}
@@ -36,6 +38,7 @@ class Feed:
         self.notification_count = 0
         self._connected_at: dict[str, float] = {}
         self._disconnected_at: dict[str, float] = {}
+        self.last_slot: dict[str, int] = {}
 
     def _telemetry(self, name, status, **fields):
         record = {"endpoint": name, "status": status, "at_ms": int(time.time() * 1000), **fields}
@@ -82,7 +85,11 @@ class Feed:
                     gap_seconds = (now - self._disconnected_at.pop(name)) if name in self._disconnected_at else None
                     self.connections[name] = self.connections.get(name, 0) + 1
                     self._connected_at[name] = now
-                    self._telemetry(name, "connected", reconnect=gap_seconds is not None, gap_seconds=gap_seconds, connection_count=self.connections[name])
+                    if gap_seconds is not None and self.on_reconnect:
+                        self.on_reconnect(name, self.last_slot.get(name))
+                    self._telemetry(name, "connected", reconnect=gap_seconds is not None,
+                                    gap_seconds=gap_seconds, last_observed_slot=self.last_slot.get(name),
+                                    connection_count=self.connections[name])
                     self.log(f"feed connected: {name}")
                     backoff = 1
                     async for raw in ws:
@@ -118,6 +125,8 @@ class Feed:
                         self.signatures += 1
                         evs = events_from_logs(logs)
                         context_slot = (res.get("context") or {}).get("slot")
+                        if isinstance(context_slot, int) and not isinstance(context_slot, bool) and context_slot > 0:
+                            self.last_slot[name] = max(context_slot, self.last_slot.get(name, 0))
                         if evs:
                             self.decoded_events += len(evs)
                         # The confirmed-slot coordinator also needs a wake-up for
