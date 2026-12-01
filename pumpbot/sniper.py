@@ -207,10 +207,13 @@ class Sniper:
                 })
             if kind == "create":
                 mint = ev["mint"]
-                if mint in self.launches or received_at > self.started + DISCOVERY_SECONDS:
+                created_at = int(ev.get("timestamp") or received_at)
+                # Recovery can deliver a launch after discovery closes. Keep it when
+                # its canonical on-chain creation time falls inside the discovery hour.
+                if mint in self.launches or created_at > self.started + DISCOVERY_SECONDS:
                     continue
                 c = Launch(
-                    mint=mint, created_at=int(ev["timestamp"]), creator=ev.get("creator"),
+                    mint=mint, created_at=created_at, creator=ev.get("creator"),
                     symbol=ev.get("symbol") or mint[:8], name=ev.get("name") or "",
                     create_signature=signature, quote_mint=ev.get("quote_mint") or SOL,
                     is_mayhem_mode=bool(ev.get("is_mayhem_mode")),
