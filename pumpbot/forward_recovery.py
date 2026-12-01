@@ -229,6 +229,13 @@ class ForwardSlotRecovery:
                         break
                     if candidate <= slot or candidate in self.fetch_tasks:
                         continue
+                    # Never fetch beyond an unresolved chronological barrier.
+                    if any(start <= candidate for start, _end in self._failed_auto_reconcile_ranges):
+                        break
+                    if any(earlier < candidate for earlier in self.overflow_backlog):
+                        break
+                    if any(earlier < candidate for earlier in self.unresolved_slots):
+                        break
                     self.fetch_tasks[candidate] = asyncio.create_task(self._fetch(candidate))
                     self.stats["prefetch_started"] += 1
                 try:
