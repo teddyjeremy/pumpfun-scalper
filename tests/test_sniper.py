@@ -348,9 +348,9 @@ def test_confirmed_recovery_delay_gates_strategy_even_when_websocket_arrival_was
         [("trade", event) for event in stale],
         "delayed-confirmed-signal",
         2,
-        bot.started + 1,
+        now + 1,
         recovery_metadata={
-            "confirmed_at_ms": int((bot.started + 10) * 1000),
+            "confirmed_at_ms": (now + 10) * 1000,
             "was_observed_processed": True,
         },
     )
@@ -365,4 +365,4 @@ def test_confirmed_recovery_delay_gates_strategy_even_when_websocket_arrival_was
     summary = bot.j.read_kind("sniper_transactions")[-1]
     assert summary["feed_latency_seconds"] == pytest.approx(0.0, abs=0.01)
     assert summary["processing_latency_seconds"] == pytest.approx(9.0, abs=0.01)
-    assert summary["observed_at_epoch"] == pytest.approx(bot.started + 10, abs=0.01)
+    assert summary["observed_at_epoch"] == pytest.approx(now + 10, abs=0.01)
