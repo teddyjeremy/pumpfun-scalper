@@ -124,6 +124,14 @@ jobs:
         if: always()
         run: python scripts/sniper_first30_cohort.py --data-dir ./data --out ./report
 
+      - name: Export first-10-second-per-launch replay dataset
+        if: always()
+        run: python scripts/sniper_first10_dataset.py --data-dir ./data --out ./dataset --decision-seconds 10 --outcome-seconds 60
+
+      - name: Replay four lanes over the recorded actionable event sequence
+        if: always()
+        run: python scripts/sniper_four_lane_replay.py --data-dir ./data --out ./report --stake-usd 1.00 --starting-wallet-usd 10.00 --gas-usd 0.0285
+
       - name: Build reserve-based execution and feed calibration
         if: always()
         run: python scripts/sniper_execution_calibration.py --data-dir ./data --out ./report
@@ -188,6 +196,7 @@ jobs:
           path: |
             data/
             report/
+            dataset/
           if-no-files-found: warn
           retention-days: 14
 
