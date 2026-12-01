@@ -27,6 +27,7 @@ class ForwardSlotRecovery:
         *,
         fetcher: Callable | None = None,
         max_pending_slots: int = 256,
+        max_fetch_concurrency: int = 8,
         retained_signatures: int = 50_000,
         retained_slots: int = 10_000,
         max_fetch_attempts: int = 3,
@@ -35,7 +36,9 @@ class ForwardSlotRecovery:
         coverage_path: str | None = None,
     ):
         if (max_pending_slots < 1 or retained_signatures < 1 or retained_slots < 1
-                or max_fetch_attempts < 1 or retry_base_seconds < 0):
+                or max_fetch_attempts < 1 or retry_base_seconds < 0
+                or isinstance(max_fetch_concurrency, bool)
+                or not isinstance(max_fetch_concurrency, int) or max_fetch_concurrency < 1):
             raise ValueError("recovery bounds and retry settings must be valid")
         if fetcher is None:
             from .slot_order import fetch_confirmed_block
@@ -45,6 +48,10 @@ class ForwardSlotRecovery:
         self.telemetry = telemetry
         self.fetcher = fetcher
         self.queue: asyncio.Queue[int] = asyncio.Queue(maxsize=max_pending_slots)
+        self.max_fetch_concurrency = max_fetch_concurrency
+        # Fetch ahead concurrently, but keep canonical block dispatch serial and ordered.
+        self.fetch_tasks: dict[int, asyncio.Task] = {}
+        self.last_recovered_slot: int | None = None
         self.pending_slots: set[int] = set()
         self.unresolved_slots: set[int] = set()
         self.in_flight_slot: int | None = None
@@ -56,6 +63,8 @@ class ForwardSlotRecovery:
         self.retry_base_seconds = retry_base_seconds
         self.dispatch_ledger = TransactionDispatchLedger(ledger_path) if ledger_path else None
         self.coverage = SlotCoverageStore(coverage_path) if coverage_path else None
+        if self.coverage and self.coverage.watermark is not None:
+            self.last_recovered_slot = self.coverage.watermark
         self.overflow_backlog: set[int] = set()
         if self.coverage:
             for recovered_slot in self.coverage.unresolved():
@@ -68,6 +77,7 @@ class ForwardSlotRecovery:
             "fetch_failures": 0, "fetch_retry_attempts": 0,
             "terminal_fetch_failures": 0, "dispatch_failures": 0, "missing_slot": 0,
             "queue_overflow": 0, "late_notifications": 0,
+            "prefetch_started": 0, "prefetch_reused": 0,
             "ledger_duplicates": 0, "ledger_quarantines": 0, "ledger_conflicts": 0,
         }
         self.stopping = False
@@ -116,6 +126,12 @@ class ForwardSlotRecovery:
             self.stats["late_notifications"] += 1
             self._emit("notification_for_already_recovered_slot",
                        slot=slot, signature=str(signature))
+            return
+        covered_state = self.coverage.slots.get(slot) if self.coverage else None
+        if covered_state in ("complete", "quarantined"):
+            self.stats["late_notifications"] += 1
+            self._emit("notification_for_persistently_covered_slot",
+                       slot=slot, signature=str(signature), coverage_state=covered_state)
             return
         if slot in self.pending_slots:
             return
@@ -183,14 +199,15 @@ class ForwardSlotRecovery:
                 queued_slot for queued_slot in list(self.queue._queue)
                 if queued_slot < slot
             ]
-            if blocking_ranges or queued_earlier:
+            backlog_earlier = [queued_slot for queued_slot in self.overflow_backlog if queued_slot < slot]
+            if blocking_ranges or queued_earlier or backlog_earlier:
                 if blocking_ranges:
                     self._emit("slot_dispatch_blocked_by_failed_gap_discovery",
                                slot=slot, ranges=blocking_ranges,
                                action="fail_closed_deferred")
                 else:
                     self._emit("slot_dispatch_deferred_for_chronological_recovery",
-                               slot=slot, earlier_queued_slots=sorted(queued_earlier))
+                               slot=slot, earlier_queued_slots=sorted(set(queued_earlier + backlog_earlier)))
                 self.overflow_backlog.add(slot)
                 if blocking_ranges and self.coverage:
                     self.coverage.record(slot, "unresolved")
@@ -199,9 +216,32 @@ class ForwardSlotRecovery:
                 self.queue.task_done()
                 continue
             try:
+                # Prefetch upcoming queued blocks in parallel. Strategy callbacks
+                # still execute strictly in slot order below.
+                current_task = self.fetch_tasks.get(slot)
+                if current_task is None:
+                    current_task = asyncio.create_task(self._fetch(slot))
+                    self.fetch_tasks[slot] = current_task
+                else:
+                    self.stats["prefetch_reused"] += 1
+                for candidate in sorted(set(self.queue._queue)):
+                    if len(self.fetch_tasks) >= self.max_fetch_concurrency:
+                        break
+                    if candidate <= slot or candidate in self.fetch_tasks:
+                        continue
+                    # Never fetch beyond an unresolved chronological barrier.
+                    if any(start <= candidate for start, _end in self._failed_auto_reconcile_ranges):
+                        break
+                    if any(earlier < candidate for earlier in self.overflow_backlog):
+                        break
+                    if any(earlier < candidate for earlier in self.unresolved_slots):
+                        break
+                    self.fetch_tasks[candidate] = asyncio.create_task(self._fetch(candidate))
+                    self.stats["prefetch_started"] += 1
                 try:
-                    block = await self._fetch(slot)
+                    block = await current_task
                 except Exception as exc:
+                    self.fetch_tasks.pop(slot, None)
                     self.stats["fetch_failures"] += 1
                     self.stats["terminal_fetch_failures"] += 1
                     self.unresolved_slots.add(slot)
@@ -212,6 +252,29 @@ class ForwardSlotRecovery:
                                error_type=type(exc).__name__, error=str(exc),
                                action="slot_terminally_unresolved_no_strategy_dispatch")
                     continue
+
+                # A lower slot or a newly discovered gap may arrive while this
+                # block is being fetched. Retain the fetched block, but do not
+                # dispatch it ahead of that earlier canonical history.
+                pending_discovery = list(self._auto_reconcile_tasks)
+                if pending_discovery:
+                    await asyncio.gather(*pending_discovery, return_exceptions=True)
+                blocking_ranges = [
+                    (start, end) for start, end in self._failed_auto_reconcile_ranges
+                    if start <= slot
+                ]
+                queued_earlier = [queued_slot for queued_slot in list(self.queue._queue) if queued_slot < slot]
+                backlog_earlier = [queued_slot for queued_slot in self.overflow_backlog if queued_slot < slot]
+                if blocking_ranges or queued_earlier or backlog_earlier:
+                    self.overflow_backlog.add(slot)
+                    if self.coverage:
+                        self.coverage.record(slot, "unresolved")
+                    self._emit("slot_dispatch_deferred_after_prefetch", slot=slot,
+                               earlier_queued_slots=sorted(set(queued_earlier + backlog_earlier)),
+                               blocking_ranges=blocking_ranges,
+                               action="retain_fetched_block_until_earlier_history_is_dispatched")
+                    continue
+                self.fetch_tasks.pop(slot, None)
 
                 transactions = block.get("transactions") or []
                 dispatched = 0
@@ -291,6 +354,7 @@ class ForwardSlotRecovery:
                         self.processed_slots.popitem(last=False)
                     continue
                 self.stats["slots_recovered"] += 1
+                self.last_recovered_slot = max(slot, self.last_recovered_slot or slot)
                 if self.coverage:
                     self.coverage.record(slot, "complete")
                 self.unresolved_slots.discard(slot)
@@ -372,6 +436,14 @@ class ForwardSlotRecovery:
                     action="remaining_slots_reported_unresolved",
                 )
 
+        if drain_timed_out:
+            outstanding_fetches = list(self.fetch_tasks.values())
+            for task in outstanding_fetches:
+                task.cancel()
+            if outstanding_fetches:
+                await asyncio.gather(*outstanding_fetches, return_exceptions=True)
+            self.fetch_tasks.clear()
+
         queued = list(self.queue._queue)
         unresolved_set = set(queued) | self.pending_slots | self.unresolved_slots | self.overflow_backlog
         if self.in_flight_slot is not None:
@@ -386,6 +458,10 @@ class ForwardSlotRecovery:
             "queued_slots_at_shutdown": queued,
             "unresolved_slots_at_shutdown": unresolved,
             "queue_capacity": self.queue.maxsize,
+            "max_fetch_concurrency": self.max_fetch_concurrency,
+            "prefetch_tasks_at_shutdown": len(self.fetch_tasks),
+            "highest_notified_slot": self.highest_notified_slot,
+            "last_recovered_slot": self.last_recovered_slot,
             "coverage": self.coverage.snapshot() if self.coverage else None,
             "overflow_backlog": sorted(self.overflow_backlog),
             "automatic_reconciliation_pending": sorted(self._auto_reconcile_ranges),

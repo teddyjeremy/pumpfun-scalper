@@ -465,3 +465,50 @@ def test_failed_gap_barrier_keeps_deferred_slot_without_requeue_spin():
             await asyncio.gather(worker, return_exceptions=True)
 
     asyncio.run(scenario())
+
+
+def test_confirmed_blocks_prefetch_concurrently_but_dispatch_in_slot_order(monkeypatch):
+    import threading
+    import time
+
+    monkeypatch.setattr(
+        forward_recovery,
+        "events_from_transaction",
+        lambda tx: [("create", {"mint": tx["transaction"]["signatures"][0]})],
+    )
+    lock = threading.Lock()
+    active = 0
+    maximum_active = 0
+    dispatched_slots = []
+
+    def fetcher(slot, api_key, delay_seconds=0):
+        nonlocal active, maximum_active
+        with lock:
+            active += 1
+            maximum_active = max(maximum_active, active)
+        time.sleep(0.05)
+        with lock:
+            active -= 1
+        return {"transactions": [_transaction(f"sig-{slot}")]}
+
+    async def scenario():
+        coordinator = forward_recovery.ForwardSlotRecovery(
+            "test-key",
+            lambda events, signature, slot, *args: dispatched_slots.append(slot),
+            fetcher=fetcher,
+            max_fetch_concurrency=4,
+            max_pending_slots=16,
+        )
+        for slot in range(100, 106):
+            coordinator.enqueue([], f"sig-{slot}", slot, float(slot))
+        worker = asyncio.create_task(coordinator.run())
+        await asyncio.wait_for(coordinator.queue.join(), timeout=3)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        report = await coordinator.stop()
+        assert report["slots_recovered"] == 6
+        assert report["prefetch_started"] >= 3
+
+    asyncio.run(scenario())
+    assert maximum_active >= 2
+    assert dispatched_slots == list(range(100, 106))
