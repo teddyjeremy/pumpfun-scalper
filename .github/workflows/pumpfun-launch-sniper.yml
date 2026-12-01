@@ -79,17 +79,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          response="$(curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 "https://api.binance.com/api/v3/ticker/price?symbol=SOLUSDT")"
+          if response="$(curl --fail --silent --show-error --retry 3 --retry-all-errors --retry-delay 2 "https://api.binance.com/api/v3/ticker/price?symbol=SOLUSDT")"; then
+            price_source="Binance spot ticker API"
+          else
+            response="$(curl --fail --silent --show-error --retry 3 --retry-all-errors --retry-delay 2 "https://api.coinbase.com/v2/prices/SOL-USD/spot")"
+            price_source="Coinbase spot price API"
+          fi
           export SOL_PRICE_RESPONSE="$response"
+          export SOL_PRICE_SOURCE="$price_source"
           python - <<'PY'
           import datetime, json, os
           payload = json.loads(os.environ["SOL_PRICE_RESPONSE"])
-          price = float(payload["price"])
+          price = float(payload.get("price") or payload.get("data", {}).get("amount"))
           if not (price > 0 and price < 100000):
               raise SystemExit(f"Invalid SOL/USD price: {price}")
           observed_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
           os.makedirs("./data", exist_ok=True)
-          snapshot = {"symbol": "SOLUSDT", "sol_usd": price, "source": "Binance spot ticker API", "observed_at_utc": observed_at}
+          snapshot = {"symbol": "SOLUSDT", "sol_usd": price, "source": os.environ["SOL_PRICE_SOURCE"], "observed_at_utc": observed_at}
           with open("./data/sol_usd_snapshot.json", "w", encoding="utf-8") as handle:
               json.dump(snapshot, handle, indent=2)
               handle.write("\n")
