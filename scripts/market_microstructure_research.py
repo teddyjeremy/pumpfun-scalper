@@ -251,7 +251,9 @@ def add_walk_forward_wallet_history(snapshots):
     for row in ordered:
         mark_time = _num(row.get("delay_1.0s_mark_observed_at_epoch_10s"))
         outcome = _num(row.get("delay_1.0s_return_10s"))
-        if mark_time is not None and outcome is not None:
+        signal_time = _num(row.get("signal_time"))
+        if (mark_time is not None and outcome is not None and signal_time is not None
+                and mark_time >= signal_time):
             completed.append((mark_time, row, outcome))
     completed.sort(key=lambda item: item[0])
 
