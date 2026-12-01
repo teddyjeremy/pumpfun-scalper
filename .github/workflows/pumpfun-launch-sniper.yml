@@ -31,7 +31,6 @@ jobs:
       FEED_WS_URLS: wss://mainnet.helius-rpc.com/?api-key=${{ secrets.HELIUS_API_KEY }}
       SNIPER_DISCOVERY_SECONDS: ${{ inputs.discovery_minutes == '30' && '1800' || '3600' }}
       SNIPER_TAIL_SECONDS: "600"
-      SNIPER_SOL_USD: "150.0"
       SNIPER_STAKE_USD: "1.00"
       SNIPER_START_WALLET_USD: "10.00"
       SNIPER_TAKE_PROFIT: "0.20"
@@ -76,6 +75,28 @@ jobs:
           pytest -q
           python -m compileall -q pumpbot scripts
 
+      - name: Snapshot live SOL/USD rate for this paper run
+        shell: bash
+        run: |
+          set -euo pipefail
+          response="$(curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 2 "https://api.binance.com/api/v3/ticker/price?symbol=SOLUSDT")"
+          export SOL_PRICE_RESPONSE="$response"
+          python - <<'PY'
+          import datetime, json, os
+          payload = json.loads(os.environ["SOL_PRICE_RESPONSE"])
+          price = float(payload["price"])
+          if not (price > 0 and price < 100000):
+              raise SystemExit(f"Invalid SOL/USD price: {price}")
+          observed_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+          os.makedirs("./data", exist_ok=True)
+          snapshot = {"symbol": "SOLUSDT", "sol_usd": price, "source": "Binance spot ticker API", "observed_at_utc": observed_at}
+          with open("./data/sol_usd_snapshot.json", "w", encoding="utf-8") as handle:
+              json.dump(snapshot, handle, indent=2)
+              handle.write("\n")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as handle:
+              handle.write(f"SNIPER_SOL_USD={price:.10f}\n")
+          print(f"Pinned SOL/USD for this run: ${price:.4f} at {observed_at}")
+          PY
       - name: Run launch sniper paper observation
         shell: bash
         run: |
