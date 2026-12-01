@@ -155,3 +155,41 @@ def test_snapshot_rejects_unknown_fields():
     state=VirtualWallet("A",10).snapshot()
     state["unexpected"]=1
     with pytest.raises(ValueError): VirtualWallet.from_snapshot(state)
+
+
+def test_pumpfun_raw_reserves_are_normalized_to_sol_and_whole_tokens():
+    # Real Pump.fun reserve scales: lamports and 1e-6 token base units.
+    q = 30_000_000_000
+    token_reserves = 1_000_000_000_000_000
+    wallet = VirtualWallet("A", 1.0, gas_quote=0.00002)
+    assert wallet.submit(Intent("A", "M", "buy", 1_000, 1, 0.01))
+    buy = wallet.event({
+        "mint": "M",
+        "virtual_sol_reserves": q,
+        "virtual_token_reserves": token_reserves,
+        "fee_bps": 95,
+        "creator_fee_bps": 30,
+    }, 1_001, 10, "buy-signature")
+
+    spot_before = (q / 1_000_000_000) / (token_reserves / 1_000_000)
+    assert buy["side"] == "buy"
+    assert 0 < buy["token_amount"] < token_reserves / 1_000_000
+    # A 0.01 SOL buy should be close to the reserve spot price, not 1,000x away.
+    assert 0.99 * spot_before < buy["price"] < 1.02 * spot_before
+    assert buy["price"] == buy["quote_amount"] / buy["token_amount"]
+
+    # Continue the same constant-product curve after the buy.
+    net_input = 0.01 * 1_000_000_000 * (1 - 0.0125)
+    q_after = q + net_input
+    t_after = token_reserves - buy["token_amount"] * 1_000_000
+    assert wallet.submit(Intent("A", "M", "sell", 2_000, 1, 0))
+    sell = wallet.event({
+        "mint": "M",
+        "virtual_sol_reserves": q_after,
+        "virtual_token_reserves": t_after,
+        "fee_bps": 95,
+        "creator_fee_bps": 30,
+    }, 2_001, 11, "sell-signature")
+    assert sell["side"] == "sell"
+    assert sell["quote_amount"] > 0
+    assert wallet.closed == 1
