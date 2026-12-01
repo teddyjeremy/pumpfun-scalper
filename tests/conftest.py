@@ -4,6 +4,10 @@ import json
 import os
 import sys
 
+# Deterministic unit-test conversion only. The paper workflow replaces this with
+# a live, per-run SOL/USD snapshot before starting the observer.
+os.environ.setdefault("SNIPER_SOL_USD", "100.0")
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "research_ref"))

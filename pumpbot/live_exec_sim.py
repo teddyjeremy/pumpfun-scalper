@@ -13,6 +13,7 @@ class Intent:
     amount_quote: float
     trigger: str = "signal"
     expires_ms: int = 3000
+    created_slot: int = 0
 
 @dataclass
 class Fill:
@@ -42,7 +43,8 @@ class VirtualWallet:
     def submit(self, intent: Intent):
         if (intent.side not in ("buy","sell") or not all(math.isfinite(x) for x in
             (intent.amount_quote,intent.delay_ms,intent.expires_ms,intent.created_ms)) or
-            intent.amount_quote < 0 or intent.delay_ms < 0 or intent.expires_ms < 0):
+            intent.amount_quote < 0 or intent.delay_ms < 0 or intent.expires_ms < 0 or
+            isinstance(intent.created_slot, bool) or not isinstance(intent.created_slot, int) or intent.created_slot < 0):
             return False
         if self.pending or (intent.side=="buy" and self.position) or (intent.side=="sell" and not self.position):
             return False
@@ -67,6 +69,17 @@ class VirtualWallet:
             self._resolve_order("expired", resolved_ms=received_ms, reason="order_window_elapsed")
             return {"status":"expired","reason":"order_window_elapsed","lane":i.lane,"mint":i.mint,"side":i.side}
         if received_ms<i.created_ms+i.delay_ms: return None
+        # A bot that only receives a confirmed block cannot submit into another
+        # transaction already included in that same block. Require a later slot.
+        if slot <= i.created_slot: return None
+        # Chain time must also be after the order became eligible. This prevents
+        # delayed block recovery from turning already-mined transactions into fills.
+        event_timestamp = ev.get("timestamp")
+        if event_timestamp is not None:
+            if (isinstance(event_timestamp, bool) or not isinstance(event_timestamp, (int, float))
+                    or not math.isfinite(event_timestamp) or event_timestamp <= 0
+                    or event_timestamp * 1000 < i.created_ms + i.delay_ms):
+                return None
         q=float(ev.get("quote_reserves") or ev.get("virtual_sol_reserves") or 0)
         t=float(ev.get("token_reserves") or ev.get("virtual_token_reserves") or 0)
         if not math.isfinite(q) or not math.isfinite(t) or q<=0 or t<=0: return None

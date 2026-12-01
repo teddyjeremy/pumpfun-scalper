@@ -28,7 +28,7 @@ TAIL_SECONDS = int(os.environ.get("SNIPER_TAIL_SECONDS", "600"))
 STAKE_USD = float(os.environ.get("SNIPER_STAKE_USD", "1.00"))
 START_WALLET_USD = float(os.environ.get("SNIPER_START_WALLET_USD", "10.00"))
 # VirtualWallet quote reserves and balances are denominated in SOL, not USD.
-SOL_USD = float(os.environ.get("SNIPER_SOL_USD", "150.0"))
+SOL_USD = float(os.environ.get("SNIPER_SOL_USD", "0.0"))
 if SOL_USD <= 0:
     raise ValueError("SNIPER_SOL_USD must be positive")
 FOUR_LANE_STAKE_SOL = STAKE_USD / SOL_USD
@@ -95,7 +95,13 @@ class Sniper:
             min_buyers=2,
             lane_a_max_hold_ms=10_000,
         )
-        four_wallets = {lane: VirtualWallet(lane, FOUR_LANE_START_WALLET_SOL) for lane in "ABCD"}
+        # Charge half of the configured round-trip network/gas budget at each side.
+        # USD is converted using this run's pinned SOL/USD snapshot.
+        four_lane_gas_sol = (ROUND_TRIP_GAS_USD / 2.0) / SOL_USD
+        four_wallets = {
+            lane: VirtualWallet(lane, FOUR_LANE_START_WALLET_SOL, gas_quote=four_lane_gas_sol)
+            for lane in "ABCD"
+        }
         self.four_lane_observer = FourLanePaperObserver(four_adapters, four_wallets)
         self.audit_issue_events = 0
         self.stale_transaction_skips = 0

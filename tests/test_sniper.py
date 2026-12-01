@@ -366,3 +366,10 @@ def test_confirmed_recovery_delay_gates_strategy_even_when_websocket_arrival_was
     assert summary["feed_latency_seconds"] == pytest.approx(0.0, abs=0.01)
     assert summary["processing_latency_seconds"] == pytest.approx(9.0, abs=0.01)
     assert summary["observed_at_epoch"] == pytest.approx(now + 10, abs=0.01)
+
+def test_four_lane_wallet_uses_half_round_trip_gas_budget_per_side(tmp_path):
+    from pumpbot import sniper as sniper_module
+    bot = make_sniper(tmp_path)
+    wallet = bot.four_lane_observer.coordinator.wallets["A"]
+    expected_round_trip_sol = sniper_module.ROUND_TRIP_GAS_USD / sniper_module.SOL_USD
+    assert wallet.gas_quote * 2 == pytest.approx(expected_round_trip_sol)
