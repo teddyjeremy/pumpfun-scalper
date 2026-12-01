@@ -22,6 +22,10 @@ def read_jsonl(path):
     return rows
 
 
+def format_rate(value):
+    return f"{value:.1%}" if value is not None else "n/a"
+
+
 def four_lane_summary(status):
     """Summarize the authoritative virtual-wallet fills saved at shutdown."""
     observer = (status or {}).get("four_lane_observer_at_shutdown") or {}
@@ -340,7 +344,7 @@ def main():
         "- Results below come from the A/B/C/D virtual-wallet fill ledger in status.json. They are separate from the legacy V2/V3 research lanes.",
         "- P&L is denominated in SOL; it is not converted to USD.",
         f"- Applied transactions / duplicates / conflicts: **{four_lanes['applied_transactions']} / {four_lanes['duplicate_transactions']} / {four_lanes['conflicts']}**",
-        *[f"- Lane {lane}: {v['closed_trades']} closed, {v['wins']} wins, {v['losses']} losses, win rate {(f"{v['win_rate']:.1%}" if v['win_rate'] is not None else "n/a")}, net {v['net_pnl_sol']:+.9f} SOL, profit factor {v['profit_factor']}" for lane, v in four_lanes["lanes"].items()],
+        *[f"- Lane {lane}: {v['closed_trades']} closed, {v['wins']} wins, {v['losses']} losses, win rate {format_rate(v['win_rate'])}, net {v['net_pnl_sol']:+.9f} SOL, profit factor {v['profit_factor']}" for lane, v in four_lanes["lanes"].items()],
         "", "## Paper results",
         f"- Entries: **{summary['paper_entries']}**",
         f"- Closed trades: **{summary['closed_trades']}**",
