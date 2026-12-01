@@ -95,3 +95,50 @@ def test_execution_audit_maps_signatures_within_mint(tmp_path):
     assert result["trades_with_mapped_signal_and_entry"] == 1
     assert result["entries_later_signal_slot"] == 1
     assert result["entries_same_signal_slot"] == 0
+
+
+def test_seller_pressure_acceleration_and_wallet_cohort_history_are_walk_forward():
+    rows = [
+        _tx(1, 100.0, 10, 1.00, {"wallet-a": 0.01}, sell=0.001),
+        _tx(2, 101.0, 11, 1.01, {"wallet-a": 0.02}, sell=0.002),
+        _tx(3, 103.5, 12, 1.02, {"wallet-b": 0.03}, sell=0.004),
+        _tx(4, 104.1, 13, 1.03, {"wallet-a": 0.01}, sell=0.010),
+        _tx(5, 105.1, 14, 1.04, {"wallet-c": 0.02}, sell=0.001),
+        _tx(6, 110.2, 15, 1.15, {"wallet-d": 0.06}, sell=0.001),
+    ]
+    snapshots = build_mint_snapshots(rows, delays=(0.5, 1.0), horizons=(5, 10))
+    assert snapshots
+    row = snapshots[0]
+    assert "sell_acceleration_reserve_fraction" in row
+    assert "early_wallet_prior_mean_return" in row
+    # A wallet cannot have a prior outcome before its first observed coin.
+    assert row["early_wallet_prior_wallets_with_history"] == 0
+    assert row["early_wallet_prior_mean_return"] is None
+
+
+def test_walk_forward_wallet_history_excludes_unobserved_future_marks():
+    from scripts.market_microstructure_research import add_walk_forward_wallet_history
+
+    snapshots = [
+        {"mint":"second", "signal_time":200.0, "signal_sequence":2,
+         "early_buyer_wallets_5s":["wallet-a"],
+         "delay_1.0s_mark_observed_at_epoch_10s":210.0,
+         "delay_1.0s_return_10s":0.50},
+        {"mint":"first", "signal_time":190.0, "signal_sequence":1,
+         "early_buyer_wallets_5s":["wallet-a"],
+         "delay_1.0s_mark_observed_at_epoch_10s":195.0,
+         "delay_1.0s_return_10s":-0.20},
+        {"mint":"latest", "signal_time":215.0, "signal_sequence":3,
+         "early_buyer_wallets_5s":["wallet-a"],
+         "delay_1.0s_mark_observed_at_epoch_10s":230.0,
+         "delay_1.0s_return_10s":0.10},
+    ]
+    add_walk_forward_wallet_history(snapshots)
+    latest = next(row for row in snapshots if row["mint"] == "latest")
+    second = next(row for row in snapshots if row["mint"] == "second")
+    first = next(row for row in snapshots if row["mint"] == "first")
+    assert first["early_wallet_prior_samples"] == 0
+    assert second["early_wallet_prior_samples"] == 1
+    assert second["early_wallet_prior_mean_return"] == -0.20
+    assert latest["early_wallet_prior_samples"] == 2
+    assert abs(latest["early_wallet_prior_mean_return"] - 0.15) < 1e-9

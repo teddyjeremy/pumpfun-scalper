@@ -26,6 +26,13 @@ FEATURES = (
     "reserve_sol_5s",
     "price_return_1s",
     "price_return_3s",
+    "sell_acceleration_sol",
+    "sell_acceleration_reserve_fraction",
+    "seller_count_5s",
+    "early_wallet_prior_mean_return",
+    "early_wallet_prior_positive_rate",
+    "early_wallet_prior_samples",
+    "early_wallet_prior_wallets_with_history",
 )
 
 
@@ -150,6 +157,14 @@ def build_mint_snapshots(transactions, delays=DELAYS, horizons=HORIZONS,
         reserve_raw = _num(snapshot.get("final_virtual_sol_reserves_raw"))
         reserve_sol = reserve_raw / 1e9 if reserve_raw is not None and reserve_raw > 0 else None
         sell_sol = sum(_num(r.get("sell_sol"), 0.0) or 0.0 for r in pre)
+        sell_last = sum(_num(r.get("sell_sol"), 0.0) or 0.0 for r in latest_1s)
+        sell_previous = sum(_num(r.get("sell_sol"), 0.0) or 0.0 for r in previous_1s)
+        seller_wallets = {
+            str(wallet)
+            for row in pre
+            for wallet in (row.get("seller_wallets") or [])
+            if wallet
+        }
 
         item = {
             "mint": mint,
@@ -160,17 +175,23 @@ def build_mint_snapshots(transactions, delays=DELAYS, horizons=HORIZONS,
             "snapshot_age_seconds": signal_time - first_time,
             "external_buy_sol_5s": total_external_buy,
             "distinct_buyers_5s": len(wallet_totals),
+            "early_buyer_wallets_5s": sorted(wallet_totals),
             "top1_buyer_share_5s": top1_share,
             "buyer_hhi_5s": hhi,
             "buy_flow_last_1s_sol": buy_last,
             "buy_flow_previous_1s_sol": buy_previous,
             "buy_acceleration_sol": buy_last - buy_previous,
             "sell_sol_5s": sell_sol,
+            "sell_flow_last_1s_sol": sell_last,
+            "sell_flow_previous_1s_sol": sell_previous,
+            "sell_acceleration_sol": sell_last - sell_previous,
+            "seller_count_5s": len(seller_wallets),
             "creator_sell_5s": any(bool(r.get("creator_sell")) for r in pre),
             "reserve_sol_5s": reserve_sol,
             "buy_acceleration_reserve_fraction": (buy_last - buy_previous) / reserve_sol if reserve_sol else None,
             "external_buy_reserve_fraction_5s": total_external_buy / reserve_sol if reserve_sol else None,
             "net_flow_reserve_fraction_5s": (total_external_buy - sell_sol) / reserve_sol if reserve_sol else None,
+            "sell_acceleration_reserve_fraction": (sell_last - sell_previous) / reserve_sol if reserve_sol else None,
             "price_return_1s": signal_price / price_1s - 1.0 if price_1s else None,
             "price_return_3s": signal_price / price_3s - 1.0 if price_3s else None,
         }
@@ -192,6 +213,7 @@ def build_mint_snapshots(transactions, delays=DELAYS, horizons=HORIZONS,
                 for horizon in horizons:
                     item[f"{prefix}_return_{horizon}s"] = None
                     item[f"{prefix}_exit_mark_lag_seconds_{horizon}s"] = None
+                    item[f"{prefix}_mark_observed_at_epoch_{horizon}s"] = None
                 continue
             entry_time = _num(entry.get("observed_at_epoch"))
             entry_price = _num(entry.get("final_price_sol"))
@@ -202,13 +224,74 @@ def build_mint_snapshots(transactions, delays=DELAYS, horizons=HORIZONS,
                 if mark is None:
                     item[f"{prefix}_return_{horizon}s"] = None
                     item[f"{prefix}_exit_mark_lag_seconds_{horizon}s"] = None
+                    item[f"{prefix}_mark_observed_at_epoch_{horizon}s"] = None
                 else:
                     mark_time = _num(mark.get("observed_at_epoch"))
                     mark_price = _num(mark.get("final_price_sol"))
                     item[f"{prefix}_return_{horizon}s"] = mark_price / entry_price - 1.0
                     item[f"{prefix}_exit_mark_lag_seconds_{horizon}s"] = mark_time - (entry_time + horizon)
+                    item[f"{prefix}_mark_observed_at_epoch_{horizon}s"] = mark_time
         snapshots.append(item)
+    add_walk_forward_wallet_history(snapshots)
     return snapshots
+
+
+
+def add_walk_forward_wallet_history(snapshots):
+    """Attach only previously observable outcomes for wallets seen in early buys.
+
+    The historical label is a prior coin-level forward mark associated with an
+    early buyer, not that wallet's realized P&L or proof of trading skill.
+    """
+    ordered = sorted(
+        snapshots,
+        key=lambda row: (_num(row.get("signal_time"), 0), _num(row.get("signal_sequence"), 0)),
+    )
+    completed = []
+    for row in ordered:
+        mark_time = _num(row.get("delay_1.0s_mark_observed_at_epoch_10s"))
+        outcome = _num(row.get("delay_1.0s_return_10s"))
+        signal_time = _num(row.get("signal_time"))
+        if (mark_time is not None and outcome is not None and signal_time is not None
+                and mark_time >= signal_time):
+            completed.append((mark_time, row, outcome))
+    completed.sort(key=lambda item: item[0])
+
+    history = defaultdict(list)
+    cursor = 0
+    for row in ordered:
+        now = _num(row.get("signal_time"), 0) or 0
+        while cursor < len(completed) and completed[cursor][0] <= now:
+            _mark_time, past_row, past_return = completed[cursor]
+            for wallet in past_row.get("early_buyer_wallets_5s") or []:
+                if wallet:
+                    history[str(wallet)].append(past_return)
+            cursor += 1
+
+        current_wallets = sorted({
+            str(wallet) for wallet in (row.get("early_buyer_wallets_5s") or []) if wallet
+        })
+        wallet_means = []
+        wallet_positive_rates = []
+        sample_count = 0
+        wallets_with_history = 0
+        for wallet in current_wallets:
+            prior = history.get(wallet) or []
+            if not prior:
+                continue
+            wallets_with_history += 1
+            sample_count += len(prior)
+            wallet_means.append(sum(prior) / len(prior))
+            wallet_positive_rates.append(sum(value > 0 for value in prior) / len(prior))
+        row["early_wallet_prior_mean_return"] = (
+            sum(wallet_means) / len(wallet_means) if wallet_means else None
+        )
+        row["early_wallet_prior_positive_rate"] = (
+            sum(wallet_positive_rates) / len(wallet_positive_rates)
+            if wallet_positive_rates else None
+        )
+        row["early_wallet_prior_samples"] = sample_count
+        row["early_wallet_prior_wallets_with_history"] = wallets_with_history
 
 
 def _quantile_groups(rows, feature):
@@ -344,6 +427,8 @@ def build_report(data_dir, out_dir):
             "Forward reserve-derived marks are not executable bonding-curve quotes or confirmed fills.",
             "The gross cost hurdle applies the configured 1.5% entry/exit slippage, 1.25% fee each side, and $0.0285 gas to a $1 stake; it is a mark-to-mark threshold, not a fill simulator.",
             "No observation after a requested horizon is recorded as missing, not as a loss.",
+            "Early-wallet history is walk-forward: only earlier coin outcomes whose ten-second delayed-entry mark was already observed are used. It is a cohort association, not wallet-level realized P&L or proof of skill.",
+            "Seller acceleration compares last-one-second sell flow with the preceding one-second window; reserve normalization is descriptive and requires valid reserve snapshots.",
             "Different strategy lanes overlap in mints and market events; their P&Ls must not be added.",
             "Same-slot transactions and callback gaps are execution diagnostics, not proof that a particular transaction could never be filled; actual order submission and inclusion are not recorded.",
         ],
