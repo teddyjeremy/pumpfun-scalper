@@ -19,6 +19,9 @@ def test_first30_cohort_keeps_every_launch_and_limits_tape_to_first_30_seconds()
 
     assert report["launch_count"] == 2
     assert report["coins_with_first30_events"] == 1
+    assert report["coins_with_no_trade_events_in_first30"] == 1
+    assert report["coins_without_trade_at_or_after_30s"] == 2
+    assert report["coins_without_trade_evidence_to_30s"] == 2
     assert report["coins_with_tape_trade_at_or_after_30s"] == 0
     coin_a = next(x for x in report["coins"] if x["mint"] == "A")
     coin_b = next(x for x in report["coins"] if x["mint"] == "B")
@@ -37,4 +40,6 @@ def test_first30_cohort_marks_trade_evidence_at_30_seconds():
           "price_sol": 2.0, "sol_amount_raw": 100_000_000}],
     )
     assert report["coins_with_tape_trade_at_or_after_30s"] == 1
+    assert report["coins_without_trade_at_or_after_30s"] == 0
+    assert report["coins_with_no_trade_events_in_first30"] == 0
     assert report["coins"][0]["first30_tape_reached_30s"] is True

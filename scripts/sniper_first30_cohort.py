@@ -110,12 +110,16 @@ def build_first30_cohort(launches, tape):
     return {
         "schema_version": 1, "launch_count": len(coins),
         "coins_with_first30_events": sum(x["first30_event_count"] > 0 for x in coins),
+        "coins_with_no_trade_events_in_first30": sum(x["first30_event_count"] == 0 for x in coins),
         "coins_with_tape_trade_at_or_after_30s": sum(x["first30_tape_reached_30s"] for x in coins),
+        "coins_without_trade_at_or_after_30s": sum(not x["first30_tape_reached_30s"] for x in coins),
+        # Backward-compatible alias; this describes trade activity, not capture completeness.
         "coins_without_trade_evidence_to_30s": sum(not x["first30_tape_reached_30s"] for x in coins),
         "unique_early_wallets": len(wallets), "coins": coins, "wallet_cohorts": wallets,
         "limitations": [
-            "A trade at or after t+30 proves observed tape reached that age; absence does not prove feed loss or inactivity.",
-            "A complete observation window requires feed/session coverage evidence as well as tape timestamps.",
+            "A trade at or after t+30 proves observed tape reached that age; absence means only that no such trade appears in the recorded tape.",
+            "The first-30 event count measures observed trades, not capture completeness. A coin with no trade after t+30 may simply have had no later trades.",
+            "A complete observation window requires independent feed/session coverage evidence as well as tape timestamps.",
             "Wallet co-occurrence and coin returns are descriptive associations, not proof of wallet skill, common ownership, funding, or coordination.",
             "Creator/funder graph enrichment requires separate authoritative account-creation and funding-transaction lookups; this report does not invent those links.",
             "First30 reserve marks are not executable P&L and exclude order impact, fees, latency, and failed fills."
@@ -139,7 +143,9 @@ def main():
         f"- Launches: **{report['launch_count']}**",
         f"- Coins with first-30-second tape events: **{report['coins_with_first30_events']}**",
         f"- Coins with observed trade at/after t+30s: **{report['coins_with_tape_trade_at_or_after_30s']}**",
-        f"- Coins without trade evidence to t+30s: **{report['coins_without_trade_evidence_to_30s']}**",
+        f"- Coins with no observed trade events in the first 30 seconds: **{report['coins_with_no_trade_events_in_first30']}**",
+        f"- Coins with a trade at or after t+30s: **{report['coins_with_tape_trade_at_or_after_30s']}**",
+        f"- Coins without a trade at or after t+30s (not a capture-failure metric): **{report['coins_without_trade_at_or_after_30s']}**",
         f"- Unique early wallets: **{report['unique_early_wallets']}**",
         "", "## Most recurrent early wallets (descriptive, not predictive)"
     ]
