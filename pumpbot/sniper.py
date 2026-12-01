@@ -919,8 +919,10 @@ class Sniper:
             raise RuntimeError("HELIUS_API_KEY is required for confirmed-slot Sniper recovery")
         recovery = ForwardSlotRecovery(
             api_key, self.on_events, telemetry=feed_telemetry,
-            max_fetch_concurrency=int(os.environ.get("SNIPER_RECOVERY_FETCH_CONCURRENCY", "8")),
-            retained_signatures=int(os.environ.get("SNIPER_RECOVERY_RETAINED_SIGNATURES", "250000")),
+            max_pending_slots=int(os.environ.get("SNIPER_RECOVERY_MAX_PENDING_SLOTS", "8192")),
+            max_fetch_concurrency=int(os.environ.get("SNIPER_RECOVERY_FETCH_CONCURRENCY", "16")),
+            retained_signatures=int(os.environ.get("SNIPER_RECOVERY_RETAINED_SIGNATURES", "500000")),
+            retained_slots=int(os.environ.get("SNIPER_RECOVERY_RETAINED_SLOTS", "100000")),
             ledger_path=os.path.join(self.cfg.data_dir, 'sniper_dispatch_ledger.json'),
             coverage_path=os.path.join(self.cfg.data_dir, 'sniper_slot_coverage.json'),
         )
@@ -949,7 +951,7 @@ class Sniper:
             await asyncio.gather(feed_task, return_exceptions=True)
             # Stop feed intake first, then let confirmed-slot recovery drain
             # its queue and deferred overflow backlog within the graceful buffer.
-            recovery_report = await recovery.stop(drain_timeout_seconds=120.0)
+            recovery_report = await recovery.stop(drain_timeout_seconds=float(os.environ.get("SNIPER_RECOVERY_DRAIN_TIMEOUT_SECONDS", "300")) )
             recovery_task.cancel()
             await asyncio.gather(recovery_task, return_exceptions=True)
             self.j.write("sniper_forward_recovery_shutdown", recovery_report)
