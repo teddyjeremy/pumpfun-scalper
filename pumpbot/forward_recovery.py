@@ -127,6 +127,12 @@ class ForwardSlotRecovery:
             self._emit("notification_for_already_recovered_slot",
                        slot=slot, signature=str(signature))
             return
+        covered_state = self.coverage.slots.get(slot) if self.coverage else None
+        if covered_state in ("complete", "quarantined"):
+            self.stats["late_notifications"] += 1
+            self._emit("notification_for_persistently_covered_slot",
+                       slot=slot, signature=str(signature), coverage_state=covered_state)
+            return
         if slot in self.pending_slots:
             return
         try:
