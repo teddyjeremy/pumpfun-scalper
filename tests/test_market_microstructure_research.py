@@ -120,13 +120,13 @@ def test_walk_forward_wallet_history_excludes_unobserved_future_marks():
     from scripts.market_microstructure_research import add_walk_forward_wallet_history
 
     snapshots = [
-        {"mint":"later", "signal_time":200.0, "signal_sequence":2,
+        {"mint":"second", "signal_time":200.0, "signal_sequence":2,
          "early_buyer_wallets_5s":["wallet-a"],
          "delay_1.0s_mark_observed_at_epoch_10s":210.0,
          "delay_1.0s_return_10s":0.50},
-        {"mint":"earlier", "signal_time":205.0, "signal_sequence":1,
+        {"mint":"first", "signal_time":190.0, "signal_sequence":1,
          "early_buyer_wallets_5s":["wallet-a"],
-         "delay_1.0s_mark_observed_at_epoch_10s":204.0,
+         "delay_1.0s_mark_observed_at_epoch_10s":195.0,
          "delay_1.0s_return_10s":-0.20},
         {"mint":"latest", "signal_time":215.0, "signal_sequence":3,
          "early_buyer_wallets_5s":["wallet-a"],
@@ -135,10 +135,10 @@ def test_walk_forward_wallet_history_excludes_unobserved_future_marks():
     ]
     add_walk_forward_wallet_history(snapshots)
     latest = next(row for row in snapshots if row["mint"] == "latest")
-    later = next(row for row in snapshots if row["mint"] == "later")
-    earlier = next(row for row in snapshots if row["mint"] == "earlier")
-    assert earlier["early_wallet_prior_samples"] == 0
-    assert later["early_wallet_prior_samples"] == 1
-    assert later["early_wallet_prior_mean_return"] == -0.20
+    second = next(row for row in snapshots if row["mint"] == "second")
+    first = next(row for row in snapshots if row["mint"] == "first")
+    assert first["early_wallet_prior_samples"] == 0
+    assert second["early_wallet_prior_samples"] == 1
+    assert second["early_wallet_prior_mean_return"] == -0.20
     assert latest["early_wallet_prior_samples"] == 2
     assert abs(latest["early_wallet_prior_mean_return"] - 0.15) < 1e-9
