@@ -372,22 +372,28 @@ class ForwardSlotRecovery:
                 self.pending_slots.discard(slot)
                 self.in_flight_slot = None
                 self.queue.task_done()
-                # Requeue deferred overflow slots in chronological order.
-                if self.overflow_backlog and not self.queue.full():
+                # Refill the queue from the sorted deferred backlog, not one slot
+                # at a time. When out-of-order notifications force the live queue
+                # into the backlog, single-slot refill serializes every subsequent
+                # RPC fetch and creates minutes of avoidable stale-feed lag.
+                while self.overflow_backlog and not self.queue.full():
                     next_slot = min(self.overflow_backlog)
                     # Do not spin forever on a slot held behind a failed gap barrier.
                     blocked = any(start <= next_slot for start, _ in self._failed_auto_reconcile_ranges)
-                    if not blocked:
-                        self.overflow_backlog.discard(next_slot)
-                        if next_slot not in self.pending_slots and next_slot not in self.processed_slots:
-                            try:
-                                self.queue.put_nowait(next_slot)
-                                self.pending_slots.add(next_slot)
-                                self._emit("overflow_slot_requeued", slot=next_slot)
-                            except asyncio.QueueFull:
-                                self.overflow_backlog.add(next_slot)
-                        elif next_slot in self.processed_slots:
-                            self.overflow_backlog.discard(next_slot)
+                    if blocked:
+                        break
+                    self.overflow_backlog.discard(next_slot)
+                    if next_slot in self.pending_slots:
+                        continue
+                    if next_slot in self.processed_slots:
+                        continue
+                    try:
+                        self.queue.put_nowait(next_slot)
+                        self.pending_slots.add(next_slot)
+                        self._emit("overflow_slot_requeued", slot=next_slot)
+                    except asyncio.QueueFull:
+                        self.overflow_backlog.add(next_slot)
+                        break
 
     async def stop(self, *, drain_timeout_seconds: float = 120.0):
         """Stop intake and drain queued/deferred confirmed slots before shutdown.
