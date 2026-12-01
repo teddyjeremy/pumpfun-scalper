@@ -512,3 +512,44 @@ def test_confirmed_blocks_prefetch_concurrently_but_dispatch_in_slot_order(monke
     asyncio.run(scenario())
     assert maximum_active >= 2
     assert dispatched_slots == list(range(100, 106))
+
+def test_deferred_backlog_refills_queue_for_parallel_prefetch():
+    import threading
+    import time
+
+    lock = threading.Lock()
+    active = 0
+    max_active = 0
+
+    def fetcher(slot, api_key, delay_seconds=0):
+        nonlocal active, max_active
+        with lock:
+            active += 1
+            max_active = max(max_active, active)
+        time.sleep(0.025)
+        with lock:
+            active -= 1
+        return {"transactions": []}
+
+    async def scenario():
+        coordinator = forward_recovery.ForwardSlotRecovery(
+            "test-key", lambda *args: None, fetcher=fetcher,
+            max_pending_slots=4, max_fetch_concurrency=4,
+        )
+        # Simulate out-of-order arrivals: higher slots filled the live queue
+        # before older notifications arrived and were placed in the backlog.
+        for slot in (20, 21, 22, 23):
+            coordinator.queue.put_nowait(slot)
+            coordinator.pending_slots.add(slot)
+        coordinator.overflow_backlog.update((10, 11))
+        worker = asyncio.create_task(coordinator.run())
+        await asyncio.wait_for(coordinator.queue.join(), timeout=5)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        report = await coordinator.stop()
+        assert report["slots_recovered"] == 6
+        assert not report["unresolved_slots_at_shutdown"]
+        assert not coordinator.overflow_backlog
+
+    asyncio.run(scenario())
+    assert max_active > 1
