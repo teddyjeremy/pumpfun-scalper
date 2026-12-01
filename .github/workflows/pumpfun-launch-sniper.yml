@@ -23,7 +23,7 @@ concurrency:
 jobs:
   sniper-paper:
     runs-on: ubuntu-latest
-    timeout-minutes: 110
+    timeout-minutes: 120
     env:
       MODE: paper
       DATA_DIR: ./data
@@ -46,8 +46,11 @@ jobs:
       SNIPER_V2_CONFIRMATION_MIN_INTRA_MOVE: "0.05"
       SNIPER_V3_TAKE_PROFIT: "0.25"
       SNIPER_V3_MAX_ENTRY_AGE_SECONDS: "10"
-      SNIPER_RECOVERY_FETCH_CONCURRENCY: "8"
-      SNIPER_RECOVERY_RETAINED_SIGNATURES: "250000"
+      SNIPER_RECOVERY_MAX_PENDING_SLOTS: "8192"
+      SNIPER_RECOVERY_FETCH_CONCURRENCY: "16"
+      SNIPER_RECOVERY_RETAINED_SIGNATURES: "500000"
+      SNIPER_RECOVERY_RETAINED_SLOTS: "100000"
+      SNIPER_RECOVERY_DRAIN_TIMEOUT_SECONDS: "300"
       PYTHONUNBUFFERED: "1"
 
     steps:
@@ -109,8 +112,8 @@ jobs:
         shell: bash
         run: |
           duration="$((SNIPER_DISCOVERY_SECONDS + SNIPER_TAIL_SECONDS))"
-          timeout_seconds="$((duration + 150))"
-          echo "Paper-only launch sniper: discovery=$((SNIPER_DISCOVERY_SECONDS / 60)) minutes, plus ten-minute tape tail and 120-second graceful-shutdown buffer."
+          timeout_seconds="$((duration + 330))"
+          echo "Paper-only launch sniper: discovery=$((SNIPER_DISCOVERY_SECONDS / 60)) minutes, plus ten-minute tape tail and 300-second recovery-drain buffer."
           timeout --signal=INT --kill-after=30s "${timeout_seconds}s" python -m pumpbot.sniper
 
       - name: Build sniper report
