@@ -193,3 +193,16 @@ def test_pumpfun_raw_reserves_are_normalized_to_sol_and_whole_tokens():
     assert sell["side"] == "sell"
     assert sell["quote_amount"] > 0
     assert wallet.closed == 1
+
+
+def test_paper_fill_requires_a_later_slot_and_post_eligibility_chain_time():
+    wallet = VirtualWallet("A", 10)
+    intent = Intent("A", "M", "buy", 10_000, 1_000, 1, created_slot=50)
+    assert wallet.submit(intent)
+    # Same-slot transactions are already part of the confirmed block we observed.
+    assert wallet.event({**ev(), "timestamp": 20}, 20_000, 50, "same-slot") is None
+    # A later slot that was mined before the order became eligible is also not fillable.
+    assert wallet.event({**ev(), "timestamp": 10}, 20_000, 51, "backdated") is None
+    # Only a later slot whose chain timestamp follows the eligibility time can fill.
+    filled = wallet.event({**ev(), "timestamp": 11}, 20_000, 52, "future-slot")
+    assert filled and filled["status"] == "filled"
