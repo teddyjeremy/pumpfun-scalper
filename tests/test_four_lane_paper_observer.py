@@ -553,6 +553,7 @@ def test_lane_a_two_buyers_enters_at_8_to_15pct_momentum():
     # The replay rejected the 1-8% expansion: do not enter before the
     # historically stronger 8% momentum threshold.
     early_lane = LaneAAdapter(stake=0.01, delay_ms=10)
+    early_first = {**first, "mint": "TOO_EARLY"}
     early = {**second, "mint": "TOO_EARLY", "final_price_sol": 1.05e-8}
-    assert early_lane(first) is None
+    assert early_lane(early_first) is None
     assert early_lane(early) is None
