@@ -123,9 +123,9 @@ class LaneAAdapter(_BaseMultiBuyer):
         rolling_min_buyers: int = 2,
         rolling_min_buy_sol: float = 0.10,
         rolling_min_net_buy_sol: float = 0.10,
-        rolling_max_sell_ratio: float = 0.30,
-        rolling_min_move: float = 0.01,
-        rolling_max_move: float = 0.08,
+        rolling_max_sell_ratio: float = 0.25,
+        rolling_min_move: float = 0.08,
+        rolling_max_move: float = 0.15,
         rolling_min_transactions: int = 2,
         rolling_max_launch_age_seconds: int = 30,
         reentry_cooldown_ms: int = 60_000,
@@ -259,7 +259,7 @@ class LaneAAdapter(_BaseMultiBuyer):
                 received_ms,
                 self.delay_ms,
                 self.stake,
-                trigger="rolling_early_flow_1s_2buyers_1to8pct",
+                trigger="rolling_flow_1s_2buyers_8to15pct",
                 expires_ms=self.expires_ms,
             )
         ]
