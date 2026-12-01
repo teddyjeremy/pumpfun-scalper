@@ -930,6 +930,7 @@ class Sniper:
         feed = Feed(
             self.cfg.feed_ws_urls, recovery.enqueue, self.j.log,
             on_telemetry=feed_telemetry, include_source_metadata=True,
+            on_reconnect=recovery.note_feed_reconnect,
         )
         feed_task = asyncio.create_task(feed.run())
         deadline = self.started + DISCOVERY_SECONDS + TAIL_SECONDS

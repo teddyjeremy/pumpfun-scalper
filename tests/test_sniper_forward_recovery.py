@@ -342,9 +342,14 @@ def test_range_reconciliation_rejects_unbounded_or_invalid_ranges():
 
 
 
-def test_notification_gap_triggers_bounded_confirmed_slot_enumeration(monkeypatch):
+
+def test_ordinary_pump_notification_slot_gaps_do_not_trigger_chain_backfill(monkeypatch):
     from pumpbot import slot_order
-    monkeypatch.setattr(slot_order, "fetch_confirmed_slots", lambda start, end, key: [start, end])
+    calls = []
+    monkeypatch.setattr(
+        slot_order, "fetch_confirmed_slots",
+        lambda start, end, key: calls.append((start, end)) or list(range(start, end + 1)),
+    )
     async def scenario():
         coordinator = forward_recovery.ForwardSlotRecovery(
             "key", lambda *args: None, fetcher=lambda *a, **k: {"transactions": []},
@@ -353,14 +358,33 @@ def test_notification_gap_triggers_bounded_confirmed_slot_enumeration(monkeypatc
         coordinator.enqueue([], "sig-1", 10, 1.0)
         coordinator.enqueue([], "sig-4", 13, 4.0)
         await asyncio.sleep(0.05)
-        queued = list(coordinator.queue._queue)
-        assert coordinator.queue.qsize() == 4
-        assert set(queued) == {10, 11, 12, 13}
-        # Notification slots and discovered gap slots are all preserved.
-        assert 11 in queued and 12 in queued
+        assert calls == []
+        assert coordinator.queue.qsize() == 2
+        assert list(coordinator.queue._queue) == [10, 13]
         await coordinator.stop()
     asyncio.run(scenario())
 
+
+def test_actual_websocket_reconnect_gap_triggers_bounded_backfill(monkeypatch):
+    from pumpbot import slot_order
+    calls = []
+    monkeypatch.setattr(
+        slot_order, "fetch_confirmed_slots",
+        lambda start, end, key: calls.append((start, end)) or list(range(start, end + 1)),
+    )
+    async def scenario():
+        coordinator = forward_recovery.ForwardSlotRecovery(
+            "key", lambda *args: None, fetcher=lambda *a, **k: {"transactions": []},
+            max_pending_slots=8,
+        )
+        coordinator.enqueue([], "sig-before", 10, 1.0, "provider")
+        coordinator.note_feed_reconnect("provider", 10)
+        coordinator.enqueue([], "sig-after", 13, 2.0, "provider")
+        await asyncio.sleep(0.05)
+        assert calls == [(11, 12)]
+        assert set(coordinator.queue._queue) == {10, 11, 12, 13}
+        await coordinator.stop()
+    asyncio.run(scenario())
 
 
 def test_stop_waits_for_automatic_gap_discovery_and_reports_failure(monkeypatch):
