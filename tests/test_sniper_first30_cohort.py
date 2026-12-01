@@ -25,7 +25,7 @@ def test_first30_cohort_keeps_every_launch_and_limits_tape_to_first_30_seconds()
     assert coin_a["first30_event_count"] == 2
     assert coin_a["first30_unique_buyers"] == 1
     assert coin_a["first30_unique_sellers"] == 1
-    assert coin_a["first30_return"] == 0.2
+    assert abs(coin_a["first30_return"] - 0.2) < 1e-9
     assert coin_b["first30_event_count"] == 0
     assert "wallet-1" in {x["wallet"] for x in report["wallet_cohorts"]}
 
