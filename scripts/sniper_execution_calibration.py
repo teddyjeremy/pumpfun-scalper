@@ -15,7 +15,7 @@ from statistics import median
 
 LAMPORTS_PER_SOL = 1_000_000_000
 TOKEN_RAW_PER_TOKEN = 1_000_000
-DEFAULT_SOL_USD = float(os.environ.get("SNIPER_SOL_USD", "150.0"))
+DEFAULT_SOL_USD = float(os.environ.get("SNIPER_SOL_USD", "0.0"))
 STAKE_USD_TIERS = (0.25, 0.50, 1.00, 2.00, 5.00)
 
 
@@ -239,14 +239,13 @@ def main():
         args.sol_usd,
     )
     snapshot_path = os.path.join(args.data_dir, "sol_usd_snapshot.json")
-    if os.path.exists(snapshot_path):
-        with open(snapshot_path, encoding="utf-8") as snapshot_file:
-            report["sol_usd_snapshot"] = json.load(snapshot_file)
-        snapshot_price = number(report["sol_usd_snapshot"].get("sol_usd"))
-        if snapshot_price is None or abs(snapshot_price - args.sol_usd) > 1e-6:
-            raise SystemExit("SOL/USD snapshot does not match the calibration assumption")
-    else:
-        report["sol_usd_snapshot"] = {"sol_usd": args.sol_usd, "source": "no live snapshot file"}
+    if not os.path.exists(snapshot_path):
+        raise SystemExit("SOL/USD run snapshot is required; refusing an unpinned calibration")
+    with open(snapshot_path, encoding="utf-8") as snapshot_file:
+        report["sol_usd_snapshot"] = json.load(snapshot_file)
+    snapshot_price = number(report["sol_usd_snapshot"].get("sol_usd"))
+    if snapshot_price is None or abs(snapshot_price - args.sol_usd) > 1e-6:
+        raise SystemExit("SOL/USD snapshot does not match the calibration assumption")
     with open(os.path.join(args.out, "sniper_execution_calibration.json"), "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, sort_keys=True)
     with open(os.path.join(args.out, "sniper_execution_calibration.md"), "w", encoding="utf-8") as f:
