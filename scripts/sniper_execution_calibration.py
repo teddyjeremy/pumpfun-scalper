@@ -100,8 +100,11 @@ def build_report(launches, tape, transactions, telemetry, sol_usd=DEFAULT_SOL_US
         mint = str(launch.get("mint") or "")
         if not mint:
             continue
-        rows = [r for r in by_mint.get(mint, [])
-                if 0 <= (number(r.get("t_plus"), -1) or -1) <= 30]
+        rows = []
+        for row in by_mint.get(mint, []):
+            age = number(row.get("t_plus"))
+            if age is not None and 0 <= age <= 30:
+                rows.append(row)
         ages = [number(r.get("t_plus")) for r in rows if number(r.get("t_plus")) is not None]
         cohort.append({
             "mint": mint,
