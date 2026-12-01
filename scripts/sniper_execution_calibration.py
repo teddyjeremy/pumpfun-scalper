@@ -118,6 +118,11 @@ def build_report(launches, tape, transactions, telemetry, sol_usd=DEFAULT_SOL_US
 
     latencies = [x for r in transactions
                  if (x := number(r.get("feed_latency_seconds"))) is not None and x >= 0]
+    processing_latencies = [x for r in transactions
+                            if (x := number(r.get("processing_latency_seconds"))) is not None and x >= 0]
+    recovery_queue_delays = [x for r in transactions
+                             if (x := number(r.get("recovery_queue_delay_seconds"))) is not None and x >= 0]
+    unknown_feed_observations = sum(r.get("feed_received_at_epoch") is None for r in transactions)
     gaps = []
     ordered = sorted((number(r.get("observed_at_epoch")) for r in transactions
                       if number(r.get("observed_at_epoch")) is not None))
@@ -175,6 +180,14 @@ def build_report(launches, tape, transactions, telemetry, sol_usd=DEFAULT_SOL_US
             "feed_latency_p50_seconds": percentile(latencies, .50),
             "feed_latency_p90_seconds": percentile(latencies, .90),
             "feed_latency_p99_seconds": percentile(latencies, .99),
+            "processing_latency_samples": len(processing_latencies),
+            "processing_latency_p50_seconds": percentile(processing_latencies, .50),
+            "processing_latency_p90_seconds": percentile(processing_latencies, .90),
+            "processing_latency_p99_seconds": percentile(processing_latencies, .99),
+            "recovery_queue_delay_samples": len(recovery_queue_delays),
+            "recovery_queue_delay_p50_seconds": percentile(recovery_queue_delays, .50),
+            "recovery_queue_delay_p90_seconds": percentile(recovery_queue_delays, .90),
+            "unknown_feed_observation_count": unknown_feed_observations,
             "transaction_receive_gap_samples": len(gaps),
             "transaction_receive_gap_p50_seconds": percentile(gaps, .50),
             "transaction_receive_gap_p90_seconds": percentile(gaps, .90),
@@ -192,6 +205,7 @@ def build_report(launches, tape, transactions, telemetry, sol_usd=DEFAULT_SOL_US
         "limitations": [
             "A trade observed at or after t+30 is evidence that tape reached that age, not proof of uninterrupted coverage.",
             "No observed trade to t+30 is not evidence of inactivity; consult connection, recovery, queue and slot-coverage telemetry.",
+            "Feed latency measures websocket arrival; processing latency measures when confirmed canonical data became actionable. They are different clocks.",
             "Receive-time gaps and feed latency are observed distributions, not validator inclusion latency.",
             "Reserve quotes are counterfactual curve calculations, not guaranteed fills; this report does not model validator priority ordering or partial inclusion.",
             "Wallet co-occurrence does not prove common ownership, funding, coordination or skill.",
@@ -231,7 +245,10 @@ def main():
         f.write(f"- Launches: **{report['launch_count']}**\n")
         f.write(f"- First-30 tape events: **{report['first30']['launches_with_any_trade_event']}** launches\n")
         f.write(f"- Tape observed through t+30s: **{report['first30']['launches_with_tape_reaching_30s']}** launches\n")
-        f.write(f"- Feed-latency p50/p90/p99: **{report['latency']['feed_latency_p50_seconds']} / {report['latency']['feed_latency_p90_seconds']} / {report['latency']['feed_latency_p99_seconds']} seconds**\n\n")
+        f.write(f"- Websocket feed-latency p50/p90/p99: **{report['latency']['feed_latency_p50_seconds']} / {report['latency']['feed_latency_p90_seconds']} / {report['latency']['feed_latency_p99_seconds']} seconds**\\n")
+        f.write(f"- Confirmed-data processing-latency p50/p90/p99: **{report['latency']['processing_latency_p50_seconds']} / {report['latency']['processing_latency_p90_seconds']} / {report['latency']['processing_latency_p99_seconds']} seconds**\\n")
+        f.write(f"- Recovery queue-delay p50/p90: **{report['latency']['recovery_queue_delay_p50_seconds']} / {report['latency']['recovery_queue_delay_p90_seconds']} seconds**\\n")
+        f.write(f"- Transactions with unknown original websocket receipt: **{report['latency']['unknown_feed_observation_count']}**\\n\\n")
         f.write("## Stake-size curve impact\n\n| Stake USD | Samples | Median impact | P90 impact | Median immediate round-trip loss |\n|---:|---:|---:|---:|---:|\n")
         for stake, item in report["curve_execution_calibration"]["stake_tiers_usd"].items():
             f.write(f"| {stake} | {item['sample_count']} | {item['median_buy_curve_impact_pct']} | {item['p90_buy_curve_impact_pct']} | {item['median_immediate_round_trip_loss_pct']} |\n")
