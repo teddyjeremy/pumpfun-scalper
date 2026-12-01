@@ -83,6 +83,10 @@ class ForwardSlotRecovery:
         self.stopping = False
         self.worker_task: asyncio.Task | None = None
         self.highest_notified_slot: int | None = None
+        # Ordinary gaps between Pump-program notifications are expected: the
+        # subscription does not report unrelated Solana slots. Only reconcile
+        # a range after an actual websocket reconnect.
+        self._reconnect_gap_starts: dict[str, int] = {}
         self._auto_reconcile_tasks: set[asyncio.Task] = set()
         self._auto_reconcile_ranges: set[tuple[int, int]] = set()
         self._failed_auto_reconcile_ranges: set[tuple[int, int]] = set(self.coverage.failed_ranges if self.coverage else ())
@@ -107,13 +111,27 @@ class ForwardSlotRecovery:
             return
         previous_high = self.highest_notified_slot
         self.highest_notified_slot = max(slot, previous_high or slot)
-        # Slot jumps are hints: enumerate produced confirmed slots, not empty slot numbers.
-        if previous_high is not None and slot > previous_high + 1:
-            gap_start, gap_end = previous_high + 1, slot - 1
-            while gap_start <= gap_end:
-                chunk_end = min(gap_end, gap_start + self.auto_reconcile_max_range - 1)
-                self._schedule_auto_reconcile(gap_start, chunk_end)
-                gap_start = chunk_end + 1
+        # logsSubscribe(mentions=Pump program) is sparse by design. A normal
+        # slot jump means only that no Pump notification was emitted for the
+        # intervening slots; scanning every one with getBlocks/getBlock creates
+        # thousands of irrelevant RPC calls and blocks the live strategy queue.
+        # Backfill is reserved for a measured websocket reconnect gap.
+        for endpoint, gap_start_slot in list(self._reconnect_gap_starts.items()):
+            if slot <= gap_start_slot:
+                continue
+            if slot > gap_start_slot + 1:
+                gap_start, gap_end = gap_start_slot + 1, slot - 1
+                while gap_start <= gap_end:
+                    chunk_end = min(gap_end, gap_start + self.auto_reconcile_max_range - 1)
+                    self._schedule_auto_reconcile(gap_start, chunk_end)
+                    gap_start = chunk_end + 1
+                self._emit("websocket_reconnect_gap_scheduled", endpoint=endpoint,
+                           start_slot=gap_start_slot + 1, end_slot=slot - 1,
+                           observed_resume_slot=slot)
+            else:
+                self._emit("websocket_reconnect_without_missing_slots", endpoint=endpoint,
+                           last_observed_slot=gap_start_slot, resumed_slot=slot)
+            self._reconnect_gap_starts.pop(endpoint, None)
         self.observations[str(signature)] = {
             "received_at": float(received_at),
             "source_endpoint": str(source_endpoint or ""),
@@ -148,6 +166,17 @@ class ForwardSlotRecovery:
         self.pending_slots.add(slot)
         self.stats["slots_queued"] += 1
         self._emit("slot_queued", slot=slot)
+
+    def note_feed_reconnect(self, endpoint: str, last_observed_slot: int | None):
+        """Record a real websocket outage so only that interval is backfilled."""
+        if isinstance(last_observed_slot, bool) or not isinstance(last_observed_slot, int) or last_observed_slot <= 0:
+            self._emit("websocket_reconnect_without_slot_anchor", endpoint=str(endpoint))
+            return
+        self._reconnect_gap_starts[str(endpoint)] = max(
+            last_observed_slot, self._reconnect_gap_starts.get(str(endpoint), 0)
+        )
+        self._emit("websocket_reconnect_anchor", endpoint=str(endpoint),
+                   last_observed_slot=last_observed_slot)
 
     def _refill_queue_from_backlog(self):
         """Move the oldest deferred slots back into the bounded worker queue."""
