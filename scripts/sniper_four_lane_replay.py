@@ -41,8 +41,19 @@ def replay(data_dir, out_dir, stake_usd=1.0, starting_wallet_usd=10.0, gas_usd=0
     hold=int(float(os.environ.get("SNIPER_MAX_HOLD_SECONDS","30"))*1000)
     stake_sol, wallet_sol=stake_usd/sol_usd, starting_wallet_usd/sol_usd
     gas_sol=(gas_usd/2)/sol_usd
-    adapters=make_default_adapters(stake=stake_sol,delay_ms=delay,take_profit=tp,
+    base_adapters=make_default_adapters(stake=stake_sol,delay_ms=delay,take_profit=tp,
         stop_loss=sl,max_hold_ms=hold,min_buyers=2,lane_a_max_hold_ms=10000)
+    # New entries/signals are permitted only during the first 10 seconds.
+    # Existing/pending positions continue receiving later events for fills and exits.
+    def make_windowed_adapter(inner):
+        def evaluate(summary):
+            mint=summary.get("mint")
+            age=float(summary.get("t_plus") or 0)
+            if age>10.0 and mint not in getattr(inner,"entries",{}):
+                return None
+            return inner(summary)
+        return evaluate
+    adapters={lane:make_windowed_adapter(adapter) for lane,adapter in base_adapters.items()}
     wallets={lane:VirtualWallet(lane,wallet_sol,gas_quote=gas_sol) for lane in "ABCD"}
     observer=FourLanePaperObserver(adapters,wallets)
     seen=set(); previous=0; replayed=0; skipped=defaultdict(int)
@@ -87,7 +98,7 @@ def replay(data_dir, out_dir, stake_usd=1.0, starting_wallet_usd=10.0, gas_usd=0
         "replay_model":"causal four-lane forward observer over recorded actionable canonical feed sequence",
         "sol_usd":sol_usd,"stake_usd":stake_usd,"starting_wallet_usd_per_lane":starting_wallet_usd,
         "gas_usd_round_trip":gas_usd,"entry_delay_ms":delay,"take_profit":tp,
-        "stop_loss":sl,"max_hold_ms":hold,"actionable_dispatch_records":len(dispatches),
+        "stop_loss":sl,"max_hold_ms":hold,"entry_decision_window_seconds":10.0,"actionable_dispatch_records":len(dispatches),
         "replayed_transactions":replayed,"skipped":dict(skipped),"lanes":lanes,
         "limitations":[
           "Only transactions actually dispatched as actionable in the source capture are replayed; stale-feed transactions remain excluded.",
