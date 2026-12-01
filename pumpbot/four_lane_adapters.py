@@ -95,6 +95,7 @@ class _BaseMultiBuyer:
                 0.0,
                 trigger=reason,
                 expires_ms=self.expires_ms,
+                created_slot=int(summary.get("slot") or 0),
             )
         ]
 
@@ -261,6 +262,7 @@ class LaneAAdapter(_BaseMultiBuyer):
                 self.stake,
                 trigger="rolling_flow_1s_2buyers_8to15pct",
                 expires_ms=self.expires_ms,
+                created_slot=int(summary.get("slot") or 0),
             )
         ]
 
@@ -308,6 +310,7 @@ class LaneBAdapter(_BaseMultiBuyer):
                 self.stake,
                 trigger="multi_buyer_independent",
                 expires_ms=self.expires_ms,
+                created_slot=int(summary.get("slot") or 0),
             )
         ]
 
@@ -374,6 +377,7 @@ class LaneCAdapter:
                             0.0,
                             trigger=reason,
                             expires_ms=self.expires_ms,
+                created_slot=int(summary.get("slot") or 0),
                         )
                     ]
             return None
@@ -426,6 +430,7 @@ class LaneCAdapter:
                     self.stake,
                     trigger="high_conviction_confirm",
                     expires_ms=self.expires_ms,
+                created_slot=int(summary.get("slot") or 0),
                 )
             ]
         return None
@@ -469,6 +474,7 @@ class LaneDAdapter(LaneAAdapter):
                             0.0,
                             trigger=reason,
                             expires_ms=self.expires_ms,
+                created_slot=int(summary.get("slot") or 0),
                         )
                     ]
             return None
@@ -517,6 +523,7 @@ class LaneDAdapter(LaneAAdapter):
                 self.stake,
                 trigger="multi_buyer_guard",
                 expires_ms=self.expires_ms,
+                created_slot=int(summary.get("slot") or 0),
             )
         ]
 
