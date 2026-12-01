@@ -149,6 +149,24 @@ class ForwardSlotRecovery:
         self.stats["slots_queued"] += 1
         self._emit("slot_queued", slot=slot)
 
+    def _refill_queue_from_backlog(self):
+        """Move the oldest deferred slots back into the bounded worker queue."""
+        while self.overflow_backlog and not self.queue.full():
+            next_slot = min(self.overflow_backlog)
+            # Keep a failed gap barrier fail-closed; later slots must remain deferred.
+            if any(start <= next_slot for start, _ in self._failed_auto_reconcile_ranges):
+                break
+            self.overflow_backlog.discard(next_slot)
+            if next_slot in self.pending_slots or next_slot in self.processed_slots:
+                continue
+            try:
+                self.queue.put_nowait(next_slot)
+            except asyncio.QueueFull:
+                self.overflow_backlog.add(next_slot)
+                break
+            self.pending_slots.add(next_slot)
+            self._emit("overflow_slot_requeued", slot=next_slot)
+
     async def _fetch(self, slot: int) -> dict:
         """Retry transient block-fetch errors with a bounded exponential delay."""
         last_error = None
@@ -214,6 +232,10 @@ class ForwardSlotRecovery:
                 self.pending_slots.discard(slot)
                 self.in_flight_slot = None
                 self.queue.task_done()
+                # This path is outside the fetch try/finally below. Refill here
+                # or a fully deferred queue can empty and leave the worker asleep
+                # forever with thousands of slots stranded in overflow_backlog.
+                self._refill_queue_from_backlog()
                 continue
             try:
                 # Prefetch upcoming queued blocks in parallel. Strategy callbacks
@@ -372,22 +394,7 @@ class ForwardSlotRecovery:
                 self.pending_slots.discard(slot)
                 self.in_flight_slot = None
                 self.queue.task_done()
-                # Requeue deferred overflow slots in chronological order.
-                if self.overflow_backlog and not self.queue.full():
-                    next_slot = min(self.overflow_backlog)
-                    # Do not spin forever on a slot held behind a failed gap barrier.
-                    blocked = any(start <= next_slot for start, _ in self._failed_auto_reconcile_ranges)
-                    if not blocked:
-                        self.overflow_backlog.discard(next_slot)
-                        if next_slot not in self.pending_slots and next_slot not in self.processed_slots:
-                            try:
-                                self.queue.put_nowait(next_slot)
-                                self.pending_slots.add(next_slot)
-                                self._emit("overflow_slot_requeued", slot=next_slot)
-                            except asyncio.QueueFull:
-                                self.overflow_backlog.add(next_slot)
-                        elif next_slot in self.processed_slots:
-                            self.overflow_backlog.discard(next_slot)
+                self._refill_queue_from_backlog()
 
     async def stop(self, *, drain_timeout_seconds: float = 120.0):
         """Stop intake and drain queued/deferred confirmed slots before shutdown.
