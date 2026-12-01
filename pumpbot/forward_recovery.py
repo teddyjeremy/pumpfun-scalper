@@ -63,6 +63,8 @@ class ForwardSlotRecovery:
         self.retry_base_seconds = retry_base_seconds
         self.dispatch_ledger = TransactionDispatchLedger(ledger_path) if ledger_path else None
         self.coverage = SlotCoverageStore(coverage_path) if coverage_path else None
+        if self.coverage and self.coverage.watermark is not None:
+            self.last_recovered_slot = self.coverage.watermark
         self.overflow_backlog: set[int] = set()
         if self.coverage:
             for recovered_slot in self.coverage.unresolved():
