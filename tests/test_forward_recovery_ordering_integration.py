@@ -59,8 +59,9 @@ def test_failed_gap_discovery_fails_closed(monkeypatch):
         recovery = ForwardSlotRecovery("test", lambda *args: None, fetcher=block_fetch,
                                       max_pending_slots=16, retry_base_seconds=0)
         worker = asyncio.create_task(recovery.run())
-        recovery.enqueue([], "sig-10", 10, 1.0)
-        recovery.enqueue([], "sig-13", 13, 2.0)
+        recovery.enqueue([], "sig-10", 10, 1.0, "provider")
+        recovery.note_feed_reconnect("provider", 10)
+        recovery.enqueue([], "sig-13", 13, 2.0, "provider")
         try:
             for _ in range(100):
                 if recovery._failed_auto_reconcile_ranges:
