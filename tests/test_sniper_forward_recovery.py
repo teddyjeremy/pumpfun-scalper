@@ -425,6 +425,7 @@ def test_graceful_stop_drains_queue_and_overflow_backlog_before_return():
         coordinator.enqueue([], "sig-3", 3, 3.0)
         worker = asyncio.create_task(coordinator.run())
         try:
+            await asyncio.sleep(0)
             report = await asyncio.wait_for(
                 coordinator.stop(drain_timeout_seconds=2.0), timeout=3.0
             )
