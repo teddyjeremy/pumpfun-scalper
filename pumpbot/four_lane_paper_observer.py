@@ -96,8 +96,13 @@ class FourLanePaperObserver:
                     if entry is not None:
                         entry["entry_price"] = outcome.get("price") or entry.get("entry_price")
                         entry["entry_ms"] = outcome.get("fill_ms", received_ms)
+                        entry["order_pending"] = None
                     if rolling_state is not None:
                         rolling_state["buy_pending"] = False
+                elif side == "sell" and status in ("expired", "rejected"):
+                    entry = entries.get(mint)
+                    if entry is not None:
+                        entry["order_pending"] = None
                 elif side == "sell" and status == "filled":
                     entry = entries.pop(mint, None)
                     if rolling_state is not None:
@@ -149,6 +154,9 @@ class FourLanePaperObserver:
                                 self.adapters[lane].open_mint = None
                     else:
                         submitted.append(asdict(intent))
+                        entry = getattr(self.adapters[lane], "entries", {}).get(intent.mint)
+                        if entry is not None:
+                            entry["order_pending"] = intent.side
         return {"execution": result, "sequence": self.sequence,
                 "summaries_processed": len(summaries),
                 "submitted": submitted, "rejected": rejected}
@@ -170,6 +178,10 @@ class FourLanePaperObserver:
                     rolling_state["buy_pending"] = False
                 if getattr(adapter, "open_mint", None) == expired["mint"]:
                     adapter.open_mint = None
+            elif expired and expired["side"] == "sell":
+                entry = getattr(adapter, "entries", {}).get(expired["mint"])
+                if entry is not None:
+                    entry["order_pending"] = None
             if wallet.pending is not None or wallet.position is None:
                 continue
             mint = wallet.position.get("mint")
