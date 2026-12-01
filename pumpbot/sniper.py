@@ -951,7 +951,7 @@ class Sniper:
             await asyncio.gather(feed_task, return_exceptions=True)
             # Stop feed intake first, then let confirmed-slot recovery drain
             # its queue and deferred overflow backlog within the graceful buffer.
-            recovery_report = await recovery.stop(drain_timeout_seconds=float(os.environ.get("SNIPER_RECOVERY_DRAIN_TIMEOUT_SECONDS", "300")) )
+            recovery_report = await recovery.stop(drain_timeout_seconds=float(os.environ.get("SNIPER_RECOVERY_DRAIN_TIMEOUT_SECONDS", "1800")) )
             recovery_task.cancel()
             await asyncio.gather(recovery_task, return_exceptions=True)
             self.j.write("sniper_forward_recovery_shutdown", recovery_report)
