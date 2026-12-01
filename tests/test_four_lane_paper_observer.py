@@ -247,12 +247,12 @@ def test_lane_a_rolling_flow_aggregates_distinct_buyers_across_transactions():
 
     assert lane(tx("s1", 1000, "w1", 1.00e-8, 1.02e-8)) is None
     assert lane(tx("s2", 1200, "w2", 1.03e-8, 1.06e-8)) is None
-    intents = list(lane(tx("s3", 1500, "w3", 1.08e-8, 1.10e-8)) or [])
+    intents = list(lane(tx("s3", 1500, "w3", 1.04e-8, 1.06e-8)) or [])
 
     assert len(intents) == 1
     assert intents[0].lane == "A"
     assert intents[0].side == "buy"
-    assert intents[0].trigger == "rolling_flow_1s_3buyers_8to15pct"
+    assert intents[0].trigger == "rolling_early_flow_1s_2buyers_1to8pct"
     state = lane.pending["M"]
     assert state["buy_pending"] is True
     assert state["last_signal"]["unique_buyers"] == 3
@@ -272,7 +272,7 @@ def test_lane_a_rolling_flow_fails_closed_on_creator_activity_sell_pressure_and_
              "first_event_price_sol":1.03e-8,"final_price_sol":1.06e-8},
             {"mint":"M","signature":"s3","received_ms":1500,"t_plus":t_plus,"buyer_wallets":["w3"],
              "buy_sol":0.04,"sell_sol":0.0,"net_buy_sol":0.04,"creator_buy":False,"creator_sell":False,
-             "first_event_price_sol":1.08e-8,"final_price_sol":1.10e-8},
+             "first_event_price_sol":1.04e-8,"final_price_sol":1.06e-8},
         ]
         if last_overrides:
             rows[-1].update(last_overrides)
@@ -300,7 +300,7 @@ def test_lane_a_rolling_window_expires_old_buyers_and_respects_reentry_cooldown(
         return {"mint":"M","signature":sig,"received_ms":received,"t_plus":t_plus,
                 "buyer_wallets":[buyer],"buy_sol":0.04,"sell_sol":0.0,"net_buy_sol":0.04,
                 "creator_buy":False,"creator_sell":False,
-                "first_event_price_sol":1e-8,"final_price_sol":1.10e-8}
+                "first_event_price_sol":1e-8,"final_price_sol":1.06e-8}
     assert lane(row("old",1000,"w1")) is None
     assert lane(row("new1",2200,"w2")) is None
     assert lane(row("new2",2300,"w3")) is None
@@ -521,3 +521,31 @@ def test_adapter_does_not_resubmit_exit_while_sell_order_is_pending():
     assert closed["execution"]["status"] == "applied"
     assert "M" not in adapters["B"].entries
     assert wallets["B"].position is None
+
+
+def test_lane_a_early_flow_enters_with_two_buyers_before_large_momentum():
+    from pumpbot.four_lane_adapters import LaneAAdapter
+
+    lane = LaneAAdapter(stake=0.01, delay_ms=10)
+    base = {
+        "mint": "EARLY", "received_ms": 1000, "t_plus": 8,
+        "buy_sol": 0.06, "sell_sol": 0.0, "net_buy_sol": 0.06,
+        "creator_buy": False, "creator_sell": False,
+    }
+    first = {
+        **base, "signature": "e1", "buyer_wallets": ["w1"],
+        "first_event_price_sol": 1.0e-8, "final_price_sol": 1.02e-8,
+    }
+    second = {
+        **base, "signature": "e2", "received_ms": 1200,
+        "buyer_wallets": ["w2"],
+        "first_event_price_sol": 1.03e-8, "final_price_sol": 1.05e-8,
+    }
+    assert lane(first) is None
+    intents = list(lane(second) or [])
+    assert len(intents) == 1
+    assert intents[0].side == "buy"
+    assert intents[0].trigger == "rolling_early_flow_1s_2buyers_1to8pct"
+    assert lane.rolling_min_buyers == 2
+    assert lane.rolling_min_move == 0.01
+    assert lane.rolling_max_move == 0.08
