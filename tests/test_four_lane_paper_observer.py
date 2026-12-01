@@ -461,3 +461,63 @@ def test_lane_d_locks_all_buyers_from_a_losing_signal_and_blocks_reentry():
     result = observer.process_transaction(reentry, [], "s4", 4, 1033)
     assert not any(item["lane"] == "D" for item in result["submitted"])
     assert wallets["D"].pending is None
+
+
+def test_adapter_does_not_resubmit_exit_while_sell_order_is_pending():
+    from pumpbot.four_lane_adapters import LaneBAdapter
+
+    adapters = adapters_noop()
+    adapters["B"] = LaneBAdapter(stake=0.1, delay_ms=10, min_buyers=2, min_buy_sol=0.5)
+    wallets = {lane: VirtualWallet(lane, 1, gas_quote=0) for lane in "ABCD"}
+    observer = FourLanePaperObserver(adapters, wallets)
+
+    signal = {
+        "mint": "M", "signature": "s1", "received_ms": 1000,
+        "buyer_count": 2, "first_buyer_wallet": "w1",
+        "buyer_wallets": ["w1", "w2"], "buy_sol": 1.0,
+        "net_buy_sol": 1.0, "creator_sell": False,
+        "final_price_sol": 3e-8,
+    }
+    first = observer.process_transaction(signal, [], "s1", 1, 1000)
+    assert len(first["submitted"]) == 1
+
+    q, t = 30_000_000_000, 1_000_000_000_000_000
+    tokens = (t * 0.1 * 1_000_000_000 / (q + 0.1 * 1_000_000_000)) / 1_000_000
+    entry_price = 0.1 / tokens
+    fill_buy = {
+        "mint": "M", "signature": "s2", "received_ms": 1011,
+        "buyer_count": 0, "buy_sol": 0.0, "net_buy_sol": 0.0,
+        "creator_sell": False, "final_price_sol": entry_price,
+    }
+    observer.process_transaction(fill_buy, [("trade", {
+        "mint": "M", "virtual_sol_reserves": q, "virtual_token_reserves": t,
+        "fee_bps": 0, "creator_fee_bps": 0,
+    })], "s2", 2, 1011)
+
+    take_profit = {
+        "mint": "M", "signature": "s3", "received_ms": 1022,
+        "buyer_count": 0, "buy_sol": 0.0, "net_buy_sol": 0.0,
+        "creator_sell": False, "final_price_sol": entry_price * 1.25,
+    }
+    third = observer.process_transaction(take_profit, [], "s3", 3, 1022)
+    assert len(third["submitted"]) == 1
+    assert third["submitted"][0]["side"] == "sell"
+    assert adapters["B"].entries["M"]["order_pending"] == "sell"
+
+    repeated = observer.process_transaction(
+        {**take_profit, "signature": "s4", "received_ms": 1033}, [], "s4", 4, 1033
+    )
+    assert repeated["submitted"] == []
+    assert repeated["rejected"] == []
+    assert adapters["B"].entries["M"]["order_pending"] == "sell"
+
+    closed = observer.process_transaction(
+        {**take_profit, "signature": "s5", "received_ms": 1044},
+        [("trade", {
+            "mint": "M", "virtual_sol_reserves": 40_000_000_000,
+            "virtual_token_reserves": t, "fee_bps": 0, "creator_fee_bps": 0,
+        })], "s5", 5, 1044
+    )
+    assert closed["execution"]["status"] == "applied"
+    assert "M" not in adapters["B"].entries
+    assert wallets["B"].position is None
