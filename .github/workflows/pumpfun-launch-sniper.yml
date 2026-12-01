@@ -23,7 +23,7 @@ concurrency:
 jobs:
   sniper-paper:
     runs-on: ubuntu-latest
-    timeout-minutes: 80
+    timeout-minutes: 110
     env:
       MODE: paper
       DATA_DIR: ./data
