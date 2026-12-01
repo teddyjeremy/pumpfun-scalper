@@ -247,12 +247,12 @@ def test_lane_a_rolling_flow_aggregates_distinct_buyers_across_transactions():
 
     assert lane(tx("s1", 1000, "w1", 1.00e-8, 1.02e-8)) is None
     assert lane(tx("s2", 1200, "w2", 1.03e-8, 1.06e-8)) is None
-    intents = list(lane(tx("s3", 1500, "w3", 1.04e-8, 1.06e-8)) or [])
+    intents = list(lane(tx("s3", 1500, "w3", 1.04e-8, 1.10e-8)) or [])
 
     assert len(intents) == 1
     assert intents[0].lane == "A"
     assert intents[0].side == "buy"
-    assert intents[0].trigger == "rolling_early_flow_1s_2buyers_1to8pct"
+    assert intents[0].trigger == "rolling_flow_1s_2buyers_8to15pct"
     state = lane.pending["M"]
     assert state["buy_pending"] is True
     assert state["last_signal"]["unique_buyers"] == 3
