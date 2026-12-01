@@ -106,9 +106,8 @@ class FourLanePaperObserver:
                     if getattr(adapter, "open_mint", None) == mint:
                         adapter.open_mint = None
                     if lane == "D" and entry and outcome.get("pnl_quote", 0.0) < 0:
-                        wallet = entry.get("signal_wallet")
-                        if wallet:
-                            adapter.locked_wallets.add(wallet)
+                        wallets = entry.get("signal_wallets") or [entry.get("signal_wallet")]
+                        adapter.locked_wallets.update(wallet for wallet in wallets if wallet)
         if result.get("status") != "applied":
             return {"execution": result, "sequence": self.sequence,
                     "summaries_processed": 0, "submitted": [], "rejected": []}
