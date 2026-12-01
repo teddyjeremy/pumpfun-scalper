@@ -181,8 +181,22 @@ class Sniper:
         self.stats["skips"][reason] = self.stats["skips"].get(reason, 0) + 1
 
     def on_events(self, events, signature, slot, received_at, source_endpoint="", recovery_metadata=None):
-        # Audit decoded event envelopes before strategy processing; retain received order.
-        received_ms = int(received_at * 1000)
+        # Keep websocket arrival separate from the time canonical confirmed data
+        # actually becomes available to the strategy. A queued block must not be
+        # backdated to its earlier processed-notification timestamp.
+        source_received_at = float(received_at)
+        recovery_metadata = recovery_metadata if isinstance(recovery_metadata, dict) else {}
+        confirmed_at_ms = recovery_metadata.get("confirmed_at_ms")
+        confirmed_at = (
+            float(confirmed_at_ms) / 1000.0
+            if isinstance(confirmed_at_ms, (int, float)) and not isinstance(confirmed_at_ms, bool)
+            and confirmed_at_ms > 0 else None
+        )
+        processing_at = max(source_received_at, confirmed_at) if confirmed_at is not None else source_received_at
+        processing_ms = int(processing_at * 1000)
+        observation_known = recovery_metadata.get("was_observed_processed") is not False
+        # Audit decoded event envelopes using the original websocket receive time.
+        received_ms = int(source_received_at * 1000)
         for event_index, (kind, ev) in enumerate(events):
             payload = json.dumps(ev, sort_keys=True, separators=(",", ":"), default=str)
             payload_digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -196,9 +210,14 @@ class Sniper:
                 "signature": str(signature or ""), "slot": slot,
                 "event_index": event_index, "event_type": kind,
                 "mint": ev.get("mint"), "received_ms": received_ms,
+                "processing_at_ms": processing_ms,
+                "recovery_queue_delay_seconds": (
+                    round(max(0.0, processing_at - source_received_at), 6)
+                    if observation_known else None
+                ),
                 "source_endpoint": source_endpoint or "",
                 "payload_digest": payload_digest, "payload": ev,
-                **(recovery_metadata or {}),
+                **recovery_metadata,
             })
             if audit_record["issues"]:
                 self.audit_issue_events += 1
@@ -277,20 +296,31 @@ class Sniper:
         trade_events = [ev for kind, ev in events if kind == "trade"]
         event_timestamps = [int(ev.get("timestamp") or 0) for ev in trade_events]
         feed_age_seconds = None
+        source_feed_age_seconds = None
         feed_is_fresh = True
         if trade_events:
             if not event_timestamps or any(ts <= 0 for ts in event_timestamps):
                 feed_is_fresh = False
             elif min(event_timestamps) >= 1_000_000_000:
-                feed_age_seconds = received_at - min(event_timestamps)
+                # Actionable age is measured when canonical confirmed data is
+                # available, not when the earlier websocket hint first arrived.
+                feed_age_seconds = processing_at - min(event_timestamps)
+                source_feed_age_seconds = source_received_at - min(event_timestamps)
                 feed_is_fresh = -2.0 <= feed_age_seconds <= MAX_FEED_AGE_SECONDS
         if not feed_is_fresh:
             self.stale_transaction_skips += 1
             self.j.write("sniper_stale_transactions", {
                 "signature": str(signature or ""), "slot": int(slot or 0),
-                "received_at_epoch": round(received_at, 6),
+                "received_at_epoch": round(source_received_at, 6),
+                "confirmed_at_epoch": round(confirmed_at, 6) if confirmed_at is not None else None,
+                "processing_at_epoch": round(processing_at, 6),
                 "oldest_event_timestamp": min(event_timestamps) if event_timestamps else None,
                 "feed_age_seconds": round(feed_age_seconds, 6) if feed_age_seconds is not None else None,
+                "source_feed_age_seconds": round(source_feed_age_seconds, 6) if source_feed_age_seconds is not None else None,
+                "recovery_queue_delay_seconds": (
+                    round(max(0.0, processing_at - source_received_at), 6)
+                    if observation_known else None
+                ),
                 "max_allowed_age_seconds": MAX_FEED_AGE_SECONDS,
                 "decision": "record_only_skip_strategy_dispatch",
             })
@@ -301,17 +331,29 @@ class Sniper:
         summaries = build_transaction_summaries(events, self.launches, signature, slot)
         for tx_summary in summaries:
             tx_summary["observation_sequence"] = self.transaction_sequence
-            tx_summary["observed_at_epoch"] = round(received_at, 6)
-            tx_summary["feed_latency_seconds"] = round(received_at - tx_summary["timestamp"], 6)
+            # Replays use the time confirmed data was actually available.
+            # Preserve websocket arrival separately for feed diagnostics.
+            tx_summary["observed_at_epoch"] = round(processing_at, 6)
+            tx_summary["feed_received_at_epoch"] = round(source_received_at, 6) if observation_known else None
+            tx_summary["confirmed_at_epoch"] = round(confirmed_at, 6) if confirmed_at is not None else None
+            tx_summary["feed_latency_seconds"] = (
+                round(source_received_at - tx_summary["timestamp"], 6)
+                if observation_known else None
+            )
+            tx_summary["processing_latency_seconds"] = round(processing_at - tx_summary["timestamp"], 6)
+            tx_summary["recovery_queue_delay_seconds"] = (
+                round(max(0.0, processing_at - source_received_at), 6)
+                if observation_known else None
+            )
             self.j.write("sniper_transactions", tx_summary)
             if feed_is_fresh:
                 self.v2_lane.process(tx_summary)  # selected signal-confirmation-execution strategy only.
         # Dispatch the same canonical confirmed transaction to all four isolated
         # paper lanes only when its source data is fresh enough to be actionable.
-        dispatch_received_ms = received_ms
+        dispatch_received_ms = processing_ms
         dispatch_slot = max(int(slot or 0), self.four_lane_observer.last_slot)
         if feed_is_fresh:
-            dispatch_received_ms = max(received_ms, self.four_lane_observer.last_received_ms + 1)
+            dispatch_received_ms = max(processing_ms, self.four_lane_observer.last_received_ms + 1)
             if dispatch_slot <= 0:
                 raise ValueError("four-lane paper dispatch requires a confirmed positive slot")
             four_lane_result = self.four_lane_observer.process_canonical_transaction(
@@ -331,7 +373,12 @@ class Sniper:
         self.j.write("sniper_four_lane_dispatch", {
             "signature": str(signature or ""), "source_slot": int(slot or 0),
             "dispatch_slot": dispatch_slot, "source_received_ms": received_ms,
+            "confirmed_at_ms": int(confirmed_at_ms) if isinstance(confirmed_at_ms, (int, float)) and not isinstance(confirmed_at_ms, bool) else None,
             "dispatch_received_ms": dispatch_received_ms,
+            "recovery_queue_delay_seconds": (
+                round(max(0.0, processing_at - source_received_at), 6)
+                if observation_known else None
+            ),
             "observer_sequence": dispatch_sequence,
             "summaries_processed": dispatch_summaries,
             "submitted": dispatch_submitted,
