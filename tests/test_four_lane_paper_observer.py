@@ -405,3 +405,59 @@ def test_timer_expires_unfilled_buy_without_waiting_for_another_trade():
     observer.timer_tick(103)
     assert wallet.pending is None
     assert wallet.orders[-1]["status"] == "expired"
+
+
+def test_lane_d_locks_all_buyers_from_a_losing_signal_and_blocks_reentry():
+    from pumpbot.four_lane_adapters import LaneDAdapter
+
+    adapters = adapters_noop()
+    adapters["D"] = LaneDAdapter(stake=0.1, delay_ms=10, min_buyers=2, min_buy_sol=0.5)
+    wallets = {lane: VirtualWallet(lane, 10, gas_quote=0) for lane in "ABCD"}
+    observer = FourLanePaperObserver(adapters, wallets)
+
+    signal = {
+        "mint": "M1", "signature": "s1", "received_ms": 1000,
+        "buyer_count": 2, "buyer_wallets": ["w1", "w2"],
+        "first_buyer_wallet": "w1", "buy_sol": 1.0, "net_buy_sol": 1.0,
+        "creator_sell": False, "final_price_sol": 3e-8, "t_plus": 1,
+    }
+    result = observer.process_transaction(signal, [], "s1", 1, 1000)
+    assert [item["lane"] for item in result["submitted"]] == ["D"]
+    assert adapters["D"].entries["M1"]["signal_wallets"] == ["w1", "w2"]
+
+    q, t = 30_000_000_000, 1_000_000_000_000_000
+    buy_event = ("trade", {
+        "mint": "M1", "virtual_sol_reserves": q, "virtual_token_reserves": t,
+        "fee_bps": 0, "creator_fee_bps": 0,
+    })
+    tokens = (t * (0.1 * 1_000_000_000) / (q + 0.1 * 1_000_000_000)) / 1_000_000
+    entry_price = 0.1 / tokens
+    confirm = {
+        "mint": "M1", "signature": "s2", "received_ms": 1011,
+        "buyer_count": 0, "buy_sol": 0.0, "net_buy_sol": 0.0,
+        "creator_sell": False, "final_price_sol": entry_price * 0.5,
+    }
+    result = observer.process_transaction(confirm, [buy_event], "s2", 2, 1011)
+    assert result["submitted"][0]["side"] == "sell"
+
+    sell_event = ("trade", {
+        "mint": "M1", "virtual_sol_reserves": 1_000_000_000,
+        "virtual_token_reserves": t, "fee_bps": 0, "creator_fee_bps": 0,
+    })
+    neutral = {
+        "mint": "M1", "signature": "s3", "received_ms": 1022,
+        "buyer_count": 0, "buy_sol": 0.0, "net_buy_sol": 0.0,
+        "creator_sell": False, "final_price_sol": entry_price * 0.5,
+    }
+    observer.process_transaction(neutral, [sell_event], "s3", 3, 1022)
+    assert {"w1", "w2"}.issubset(adapters["D"].locked_wallets)
+
+    reentry = {
+        "mint": "M2", "signature": "s4", "received_ms": 1033,
+        "buyer_count": 2, "buyer_wallets": ["w2", "w3"],
+        "first_buyer_wallet": "w3", "buy_sol": 1.0, "net_buy_sol": 1.0,
+        "creator_sell": False, "final_price_sol": 3e-8, "t_plus": 1,
+    }
+    result = observer.process_transaction(reentry, [], "s4", 4, 1033)
+    assert not any(item["lane"] == "D" for item in result["submitted"])
+    assert wallets["D"].pending is None
