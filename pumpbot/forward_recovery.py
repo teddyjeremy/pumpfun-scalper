@@ -117,16 +117,20 @@ class ForwardSlotRecovery:
         # thousands of irrelevant RPC calls and blocks the live strategy queue.
         # Backfill is reserved for a measured websocket reconnect gap.
         for endpoint, gap_start_slot in list(self._reconnect_gap_starts.items()):
-            if slot <= gap_start_slot + 1:
+            if slot <= gap_start_slot:
                 continue
-            gap_start, gap_end = gap_start_slot + 1, slot - 1
-            while gap_start <= gap_end:
-                chunk_end = min(gap_end, gap_start + self.auto_reconcile_max_range - 1)
-                self._schedule_auto_reconcile(gap_start, chunk_end)
-                gap_start = chunk_end + 1
-            self._emit("websocket_reconnect_gap_scheduled", endpoint=endpoint,
-                       start_slot=gap_start_slot + 1, end_slot=slot - 1,
-                       observed_resume_slot=slot)
+            if slot > gap_start_slot + 1:
+                gap_start, gap_end = gap_start_slot + 1, slot - 1
+                while gap_start <= gap_end:
+                    chunk_end = min(gap_end, gap_start + self.auto_reconcile_max_range - 1)
+                    self._schedule_auto_reconcile(gap_start, chunk_end)
+                    gap_start = chunk_end + 1
+                self._emit("websocket_reconnect_gap_scheduled", endpoint=endpoint,
+                           start_slot=gap_start_slot + 1, end_slot=slot - 1,
+                           observed_resume_slot=slot)
+            else:
+                self._emit("websocket_reconnect_without_missing_slots", endpoint=endpoint,
+                           last_observed_slot=gap_start_slot, resumed_slot=slot)
             self._reconnect_gap_starts.pop(endpoint, None)
         self.observations[str(signature)] = {
             "received_at": float(received_at),

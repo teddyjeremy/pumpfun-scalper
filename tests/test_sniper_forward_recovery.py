@@ -398,8 +398,9 @@ def test_stop_waits_for_automatic_gap_discovery_and_reports_failure(monkeypatch)
             "key", lambda *args: None, fetcher=lambda *a, **k: {"transactions": []},
             telemetry=events.append,
         )
-        coordinator.enqueue([], "sig-a", 20, 1.0)
-        coordinator.enqueue([], "sig-b", 23, 2.0)
+        coordinator.enqueue([], "sig-a", 20, 1.0, "provider")
+        coordinator.note_feed_reconnect("provider", 20)
+        coordinator.enqueue([], "sig-b", 23, 2.0, "provider")
         report = await coordinator.stop()
         assert report["automatic_reconciliation_pending"] == []
         assert any(item["status"] == "automatic_slot_gap_reconciliation_failed" for item in events)
