@@ -22,6 +22,42 @@ def read_jsonl(path):
     return rows
 
 
+def four_lane_summary(status):
+    """Summarize the authoritative virtual-wallet fills saved at shutdown."""
+    observer = (status or {}).get("four_lane_observer_at_shutdown") or {}
+    lanes = observer.get("lanes") or {}
+    result = {}
+    for lane in "ABCD":
+        wallet = lanes.get(lane) or {}
+        fills = wallet.get("fills") or []
+        sells = [row for row in fills if row.get("side") == "sell" and row.get("status") == "filled"]
+        buys = [row for row in fills if row.get("side") == "buy" and row.get("status") == "filled"]
+        pnls = [float(row.get("pnl_quote") or 0.0) for row in sells]
+        positive = sum(x for x in pnls if x > 0)
+        negative = abs(sum(x for x in pnls if x < 0))
+        result[lane] = {
+            "closed_trades": int(wallet.get("closed_trades", wallet.get("closed", len(sells))) or 0),
+            "wins": sum(x > 0 for x in pnls),
+            "losses": sum(x <= 0 for x in pnls),
+            "win_rate": sum(x > 0 for x in pnls) / len(pnls) if pnls else None,
+            "net_pnl_sol": round(float(wallet.get("realized_pnl", wallet.get("realized", sum(pnls))) or 0.0), 12),
+            "profit_factor": round(positive / negative, 4) if negative else (None if positive == 0 else "inf"),
+            "average_pnl_sol": round(mean(pnls), 12) if pnls else None,
+            "buy_fills": len(buys),
+            "sell_fills": len(sells),
+            "unclosed_position": bool(wallet.get("open_position") or wallet.get("position")),
+            "pending_order": bool(wallet.get("pending_order") or wallet.get("pending")),
+        }
+    return {
+        "sequence": observer.get("sequence"),
+        "applied_transactions": observer.get("applied_transactions"),
+        "duplicate_transactions": observer.get("duplicate_transactions"),
+        "conflicts": observer.get("conflicts"),
+        "stale_transaction_skips": observer.get("stale_transaction_skips"),
+        "lanes": result,
+    }
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-dir", default="./data")
@@ -54,6 +90,15 @@ def main():
     v3_entries = read_jsonl(os.path.join(args.data_dir, "sniper_v3_entries_sniper.jsonl"))
     v3_trades = read_jsonl(os.path.join(args.data_dir, "sniper_v3_trades_sniper.jsonl"))
     v3_decisions = read_jsonl(os.path.join(args.data_dir, "sniper_v3_decisions_sniper.jsonl"))
+    status_path = os.path.join(args.data_dir, "status.json")
+    status = {}
+    if os.path.exists(status_path):
+        with open(status_path, encoding="utf-8") as f:
+            try:
+                status = json.load(f)
+            except json.JSONDecodeError:
+                status = {}
+    four_lanes = four_lane_summary(status)
     wins = [x for x in trades if float(x.get("net_pnl_usd", 0)) > 0]
     losses = [x for x in trades if float(x.get("net_pnl_usd", 0)) <= 0]
     net = sum(float(x.get("net_pnl_usd", 0)) for x in trades)
@@ -162,6 +207,7 @@ def main():
     tx_intramoves = [float(x["intra_transaction_price_move"]) for x in tx_summaries if x.get("intra_transaction_price_move") is not None]
     tx_multi_buyer = [x for x in tx_summaries if int(x.get("buyer_count", 0)) >= 2]
     summary = {
+        "four_lane_paper_execution": four_lanes,
         "launches_detected": len(launches),
         "sol_quoted_launches": sum(1 for x in launches if x.get("quote_mint") == "SOL"),
         "launches_with_tape": len(tape_mints),
@@ -290,6 +336,11 @@ def main():
         f"- Mean absolute within-transaction price movement: **{summary['capture_quality']['transaction_mean_abs_intra_move']:.2%}**" if summary["capture_quality"]["transaction_mean_abs_intra_move"] is not None else "- Mean absolute within-transaction price movement: n/a",
         f"- Feed callback latency median / p90 / max: **{summary['capture_quality']['feed_latency_median_seconds']:.3f}s / {summary['capture_quality']['feed_latency_p90_seconds']:.3f}s / {summary['capture_quality']['feed_latency_max_seconds']:.3f}s**" if summary["capture_quality"]["feed_latency_median_seconds"] is not None else "- Feed callback latency: n/a",
         f"- Negative timestamp-difference observations (second-resolution block timestamps): **{summary['capture_quality']['feed_latency_negative_count']}**",
+        "", "## Four-lane forward paper execution (authoritative virtual-wallet fills)",
+        "- Results below come from the A/B/C/D virtual-wallet fill ledger in status.json. They are separate from the legacy V2/V3 research lanes.",
+        "- P&L is denominated in SOL; it is not converted to USD.",
+        f"- Applied transactions / duplicates / conflicts: **{four_lanes['applied_transactions']} / {four_lanes['duplicate_transactions']} / {four_lanes['conflicts']}**",
+        *[f"- Lane {lane}: {v['closed_trades']} closed, {v['wins']} wins, {v['losses']} losses, win rate {v['win_rate']:.1%} / n/a, net {v['net_pnl_sol']:+.9f} SOL, profit factor {v['profit_factor']}" for lane, v in four_lanes["lanes"].items()],
         "", "## Paper results",
         f"- Entries: **{summary['paper_entries']}**",
         f"- Closed trades: **{summary['closed_trades']}**",
