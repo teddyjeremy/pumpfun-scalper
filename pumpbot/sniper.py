@@ -231,7 +231,7 @@ class Sniper:
                 # Recovery can deliver a launch after discovery closes. Keep it when
                 # its canonical on-chain creation time falls inside the discovery hour.
                 discovery_deadline = self.started + DISCOVERY_SECONDS
-                delayed_recovery = received_at > discovery_deadline
+                delayed_recovery = processing_at > discovery_deadline
                 if mint in self.launches or (delayed_recovery and not int(self.started) <= created_at <= int(discovery_deadline)):
                     continue
                 c = Launch(
