@@ -317,3 +317,17 @@ def test_sniper_restores_selected_lane_pending_signal(tmp_path):
     assert MINT in restored.v2_lane.pending
     assert restored.v2_lane.pending[MINT]["signal_signature"] == "restore-signal"
     assert restored.v2_lane.pending[MINT]["stage"] == "signal"
+
+
+def test_recovered_launch_is_kept_when_chain_creation_was_inside_discovery_hour(tmp_path):
+    bot = make_sniper(tmp_path)
+    chain_created_at = int(bot.started + 60)
+    callback_received_at = bot.started + 3700
+    recovered_create = dict(create_event()[1], timestamp=chain_created_at)
+    bot.on_events([("create", recovered_create)], "late-recovered-create", 100, callback_received_at)
+
+    assert MINT in bot.launches
+    launches = bot.j.read_kind("sniper_launches")
+    assert len(launches) == 1
+    assert launches[0]["created_at"] == chain_created_at
+    assert launches[0]["decision"] == "watching"
