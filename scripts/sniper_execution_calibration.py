@@ -15,7 +15,7 @@ from statistics import median
 
 LAMPORTS_PER_SOL = 1_000_000_000
 TOKEN_RAW_PER_TOKEN = 1_000_000
-DEFAULT_SOL_USD = 71.69
+DEFAULT_SOL_USD = float(os.environ.get("SNIPER_SOL_USD", "150.0"))
 STAKE_USD_TIERS = (0.25, 0.50, 1.00, 2.00, 5.00)
 
 
