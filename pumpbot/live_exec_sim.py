@@ -80,18 +80,25 @@ class VirtualWallet:
             spend=i.amount_quote
             if spend<=0 or spend+self.gas_quote>self.balance:
                 self.pending=None; self._resolve_order("rejected", resolved_ms=received_ms, reason="insufficient_virtual_balance"); return {"status":"rejected","reason":"insufficient_virtual_balance","lane":i.lane,"mint":i.mint,"side":i.side}
-            net_input=spend*(1-fee)
-            tokens=t*net_input/(q+net_input)
+            # Pump.fun event reserves are raw units: lamports for SOL and
+            # 1e-6 token base units. Wallet balances/intents are human SOL.
+            # Normalize both sides before applying the constant-product curve.
+            quote_in_lamports=spend*1_000_000_000*(1-fee)
+            tokens_raw=t*quote_in_lamports/(q+quote_in_lamports)
+            tokens=tokens_raw/1_000_000
             if tokens<=0: return None
             self.balance-=spend+self.gas_quote
-            f=Fill(i.lane,i.mint,"buy",i.created_ms,received_ms,slot,spend,tokens,spend/tokens,spend*fee,self.gas_quote,signature)
-            self.position={"mint":i.mint,"tokens":tokens,"cost":spend+self.gas_quote,"entry_price":spend/tokens,"entry_ms":received_ms}
+            entry_price=spend/tokens
+            f=Fill(i.lane,i.mint,"buy",i.created_ms,received_ms,slot,spend,tokens,entry_price,spend*fee,self.gas_quote,signature)
+            self.position={"mint":i.mint,"tokens":tokens,"cost":spend+self.gas_quote,"entry_price":entry_price,"entry_ms":received_ms}
         else:
             pos=self.position
             if not pos or pos["mint"]!=i.mint:
                 self.pending=None; self._resolve_order("rejected", resolved_ms=received_ms, reason="position_mismatch"); return {"status":"rejected","reason":"position_mismatch","lane":i.lane,"mint":i.mint,"side":i.side}
             tokens=pos["tokens"]
-            gross=q*tokens/(t+tokens)
+            tokens_raw=tokens*1_000_000
+            gross_lamports=q*tokens_raw/(t+tokens_raw)
+            gross=gross_lamports/1_000_000_000
             fee_quote=gross*fee
             net=gross-fee_quote-self.gas_quote
             self.balance+=net
