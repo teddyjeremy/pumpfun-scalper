@@ -210,7 +210,9 @@ class Sniper:
                 created_at = int(ev.get("timestamp") or received_at)
                 # Recovery can deliver a launch after discovery closes. Keep it when
                 # its canonical on-chain creation time falls inside the discovery hour.
-                if mint in self.launches or created_at > self.started + DISCOVERY_SECONDS:
+                discovery_deadline = self.started + DISCOVERY_SECONDS
+                delayed_recovery = received_at > discovery_deadline
+                if mint in self.launches or (delayed_recovery and not self.started <= created_at <= discovery_deadline):
                     continue
                 c = Launch(
                     mint=mint, created_at=created_at, creator=ev.get("creator"),
