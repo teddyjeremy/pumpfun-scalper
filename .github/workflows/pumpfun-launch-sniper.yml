@@ -114,7 +114,7 @@ jobs:
           duration="$((SNIPER_DISCOVERY_SECONDS + SNIPER_TAIL_SECONDS))"
           timeout_seconds="$((duration + 1830))"
           echo "Paper-only launch sniper: discovery=$((SNIPER_DISCOVERY_SECONDS / 60)) minutes, plus ten-minute tape tail and 1800-second recovery-drain buffer."
-          timeout --signal=INT --kill-after=30s "${timeout_seconds}s" python -m pumpbot.sniper
+          timeout --signal=INT --kill-after=1860s "${timeout_seconds}s" python -m pumpbot.sniper
 
       - name: Build sniper report
         if: always()
