@@ -913,6 +913,8 @@ class Sniper:
             raise RuntimeError("HELIUS_API_KEY is required for confirmed-slot Sniper recovery")
         recovery = ForwardSlotRecovery(
             api_key, self.on_events, telemetry=feed_telemetry,
+            max_fetch_concurrency=int(os.environ.get("SNIPER_RECOVERY_FETCH_CONCURRENCY", "8")),
+            retained_signatures=int(os.environ.get("SNIPER_RECOVERY_RETAINED_SIGNATURES", "250000")),
             ledger_path=os.path.join(self.cfg.data_dir, 'sniper_dispatch_ledger.json'),
             coverage_path=os.path.join(self.cfg.data_dir, 'sniper_slot_coverage.json'),
         )
