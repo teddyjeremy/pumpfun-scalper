@@ -123,12 +123,18 @@ def build_report(launches, tape, transactions, telemetry, sol_usd=DEFAULT_SOL_US
     recovery_queue_delays = [x for r in transactions
                              if (x := number(r.get("recovery_queue_delay_seconds"))) is not None and x >= 0]
     unknown_feed_observations = sum(r.get("feed_received_at_epoch") is None for r in transactions)
-    gaps = []
-    ordered = sorted((number(r.get("observed_at_epoch")) for r in transactions
-                      if number(r.get("observed_at_epoch")) is not None))
-    for a, b in zip(ordered, ordered[1:]):
+    processing_gaps = []
+    processing_ordered = sorted((number(r.get("observed_at_epoch")) for r in transactions
+                                 if number(r.get("observed_at_epoch")) is not None))
+    for a, b in zip(processing_ordered, processing_ordered[1:]):
         if b >= a:
-            gaps.append(b - a)
+            processing_gaps.append(b - a)
+    feed_gaps = []
+    feed_ordered = sorted((number(r.get("feed_received_at_epoch")) for r in transactions
+                           if number(r.get("feed_received_at_epoch")) is not None))
+    for a, b in zip(feed_ordered, feed_ordered[1:]):
+        if b >= a:
+            feed_gaps.append(b - a)
 
     marks = []
     for row in tape:
@@ -188,9 +194,12 @@ def build_report(launches, tape, transactions, telemetry, sol_usd=DEFAULT_SOL_US
             "recovery_queue_delay_p50_seconds": percentile(recovery_queue_delays, .50),
             "recovery_queue_delay_p90_seconds": percentile(recovery_queue_delays, .90),
             "unknown_feed_observation_count": unknown_feed_observations,
-            "transaction_receive_gap_samples": len(gaps),
-            "transaction_receive_gap_p50_seconds": percentile(gaps, .50),
-            "transaction_receive_gap_p90_seconds": percentile(gaps, .90),
+            "transaction_processing_gap_samples": len(processing_gaps),
+            "transaction_processing_gap_p50_seconds": percentile(processing_gaps, .50),
+            "transaction_processing_gap_p90_seconds": percentile(processing_gaps, .90),
+            "websocket_receive_gap_samples": len(feed_gaps),
+            "websocket_receive_gap_p50_seconds": percentile(feed_gaps, .50),
+            "websocket_receive_gap_p90_seconds": percentile(feed_gaps, .90),
             "reconnect_count": len(reconnect_gaps),
             "reconnect_gap_total_seconds": sum(reconnect_gaps),
             "reconnect_gap_max_seconds": max(reconnect_gaps) if reconnect_gaps else None,
