@@ -414,10 +414,10 @@ def test_persisted_failed_gap_barrier_blocks_later_slot_after_restart(tmp_path):
 
 def test_graceful_stop_drains_queue_and_overflow_backlog_before_return():
     async def scenario():
-        recovered = []
+        fetched = []
         coordinator = forward_recovery.ForwardSlotRecovery(
-            "test-key", lambda events, signature, slot, *args: recovered.append(slot),
-            fetcher=lambda slot, *args, **kwargs: {"transactions": []},
+            "test-key", lambda *args: None,
+            fetcher=lambda slot, *args, **kwargs: fetched.append(slot) or {"transactions": []},
             max_pending_slots=1,
         )
         coordinator.enqueue([], "sig-1", 1, 1.0)
@@ -429,7 +429,7 @@ def test_graceful_stop_drains_queue_and_overflow_backlog_before_return():
             report = await asyncio.wait_for(
                 coordinator.stop(drain_timeout_seconds=2.0), timeout=3.0
             )
-            assert recovered == [1, 2, 3]
+            assert fetched == [1, 2, 3]
             assert report["slots_recovered"] == 3
             assert report["overflow_backlog"] == []
             assert report["unresolved_slots_at_shutdown"] == []
