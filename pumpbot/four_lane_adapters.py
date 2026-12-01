@@ -486,10 +486,22 @@ class LaneDAdapter(LaneAAdapter):
             return None
 
         signal_wallet = summary.get("first_buyer_wallet")
-        if signal_wallet in self.locked_wallets:
+        signal_wallets = sorted({
+            str(wallet) for wallet in (summary.get("buyer_wallets") or []) if wallet
+        })
+        if signal_wallet and signal_wallet not in signal_wallets:
+            signal_wallets.insert(0, str(signal_wallet))
+        if not signal_wallets and signal_wallet:
+            signal_wallets = [str(signal_wallet)]
+        # A multi-buyer signal is rejected if any participating wallet has
+        # already produced a losing exit. Checking only first_buyer_wallet
+        # allowed a previously locked participant to re-enter through another
+        # buyer's ordering position.
+        if any(wallet in self.locked_wallets for wallet in signal_wallets):
             return None
         self.open_mint = mint
-        self._record_entry(summary, signal_wallet)
+        self._record_entry(summary, signal_wallet or (signal_wallets[0] if signal_wallets else None))
+        self.entries[mint]["signal_wallets"] = signal_wallets
         self.pending.pop(mint, None)
         return [
             Intent(
