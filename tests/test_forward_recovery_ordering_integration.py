@@ -8,6 +8,7 @@ def test_gap_discovery_dispatches_discovered_slots_before_triggering_slot(monkey
 
     async def scenario():
         fetched = []
+        telemetry = []
 
         def block_fetch(slot, api_key, delay_seconds=0):
             fetched.append(slot)
@@ -19,16 +20,20 @@ def test_gap_discovery_dispatches_discovered_slots_before_triggering_slot(monkey
 
         monkeypatch.setattr(slot_order, "fetch_confirmed_slots", slots_fetch)
         recovery = ForwardSlotRecovery("test", lambda *args: None, fetcher=block_fetch,
-                                      max_pending_slots=16, retry_base_seconds=0)
+                                      telemetry=telemetry.append,
+                                      max_pending_slots=16, max_fetch_concurrency=4,
+                                      retry_base_seconds=0)
         worker = asyncio.create_task(recovery.run())
         recovery.enqueue([], "sig-10", 10, 1.0)
         recovery.enqueue([], "sig-13", 13, 2.0)
         try:
-            for _ in range(100):
-                if len(fetched) >= 4:
+            for _ in range(300):
+                if recovery.stats["slots_recovered"] >= 4:
                     break
                 await asyncio.sleep(0.01)
-            assert fetched == [10, 11, 12, 13]
+            assert sorted(fetched) == [10, 11, 12, 13]
+            completed = [item["slot"] for item in telemetry if item["status"] == "confirmed_slot_dispatched"]
+            assert completed == [10, 11, 12, 13]
         finally:
             worker.cancel()
             await asyncio.gather(worker, return_exceptions=True)
