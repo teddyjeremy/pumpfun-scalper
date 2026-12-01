@@ -71,6 +71,7 @@ class ForwardSlotRecovery:
             "ledger_duplicates": 0, "ledger_quarantines": 0, "ledger_conflicts": 0,
         }
         self.stopping = False
+        self.worker_task: asyncio.Task | None = None
         self.highest_notified_slot: int | None = None
         self._auto_reconcile_tasks: set[asyncio.Task] = set()
         self._auto_reconcile_ranges: set[tuple[int, int]] = set()
@@ -155,6 +156,7 @@ class ForwardSlotRecovery:
 
     async def run(self):
         """Drain queued slots until cancelled; RPC work never blocks feed intake."""
+        self.worker_task = asyncio.current_task()
         # Seed persisted unresolved slots before waiting for fresh notifications.
         while self.overflow_backlog and not self.queue.full():
             seed = min(self.overflow_backlog)
@@ -309,30 +311,75 @@ class ForwardSlotRecovery:
                 # Requeue deferred overflow slots in chronological order.
                 if self.overflow_backlog and not self.queue.full():
                     next_slot = min(self.overflow_backlog)
-                    self.overflow_backlog.discard(next_slot)
-                    if next_slot not in self.pending_slots and next_slot not in self.processed_slots:
-                        try:
-                            self.queue.put_nowait(next_slot)
-                            self.pending_slots.add(next_slot)
-                            self._emit("overflow_slot_requeued", slot=next_slot)
-                        except asyncio.QueueFull:
-                            self.overflow_backlog.add(next_slot)
+                    # Do not spin forever on a slot held behind a failed gap barrier.
+                    blocked = any(start <= next_slot for start, _ in self._failed_auto_reconcile_ranges)
+                    if not blocked:
+                        self.overflow_backlog.discard(next_slot)
+                        if next_slot not in self.pending_slots and next_slot not in self.processed_slots:
+                            try:
+                                self.queue.put_nowait(next_slot)
+                                self.pending_slots.add(next_slot)
+                                self._emit("overflow_slot_requeued", slot=next_slot)
+                            except asyncio.QueueFull:
+                                self.overflow_backlog.add(next_slot)
+                        elif next_slot in self.processed_slots:
+                            self.overflow_backlog.discard(next_slot)
 
-    async def stop(self):
-        """Drain automatic range-discovery tasks before reporting shutdown state.
+    async def stop(self, *, drain_timeout_seconds: float = 120.0):
+        """Stop intake and drain queued/deferred confirmed slots before shutdown.
 
-        This does not drain the slot worker queue or declare coverage complete.
-        It only ensures discovery requests scheduled by notifications have settled.
+        The worker remains active while the queue and overflow backlog are drained.
+        A bounded timeout preserves the remaining slots as explicitly unresolved.
         """
+        if drain_timeout_seconds < 0:
+            raise ValueError("drain timeout cannot be negative")
         self.stopping = True
         discovery_tasks = list(self._auto_reconcile_tasks)
         if discovery_tasks:
             await asyncio.gather(*discovery_tasks, return_exceptions=True)
+
+        worker = self.worker_task
+        drain_timed_out = False
+        if worker is not None and not worker.done() and drain_timeout_seconds > 0:
+            async def drain_all():
+                while True:
+                    await self.queue.join()
+                    if not self.overflow_backlog:
+                        return
+                    next_slot = min(self.overflow_backlog)
+                    blocked = any(start <= next_slot for start, _ in self._failed_auto_reconcile_ranges)
+                    if blocked:
+                        return
+                    self.overflow_backlog.discard(next_slot)
+                    if next_slot in self.processed_slots or next_slot in self.pending_slots:
+                        continue
+                    try:
+                        self.queue.put_nowait(next_slot)
+                        self.pending_slots.add(next_slot)
+                    except asyncio.QueueFull:
+                        self.overflow_backlog.add(next_slot)
+                        await asyncio.sleep(0)
+
+            try:
+                await asyncio.wait_for(drain_all(), timeout=drain_timeout_seconds)
+            except asyncio.TimeoutError:
+                drain_timed_out = True
+                self._emit(
+                    "shutdown_drain_timeout",
+                    timeout_seconds=drain_timeout_seconds,
+                    queued_slots=self.queue.qsize(),
+                    overflow_backlog=len(self.overflow_backlog),
+                    action="remaining_slots_reported_unresolved",
+                )
+
         queued = list(self.queue._queue)
-        unresolved = sorted(set(queued) | self.pending_slots | self.unresolved_slots)
+        unresolved_set = set(queued) | self.pending_slots | self.unresolved_slots | self.overflow_backlog
+        if self.in_flight_slot is not None:
+            unresolved_set.add(self.in_flight_slot)
+        unresolved = sorted(unresolved_set)
         if unresolved:
             self._emit("shutdown_with_unresolved_slots", slots=unresolved,
-                       unresolved_count=len(unresolved))
+                       unresolved_count=len(unresolved), drain_timed_out=drain_timed_out)
         return {
             **self.stats,
             "pending_slots": sorted(self.pending_slots),
@@ -343,6 +390,7 @@ class ForwardSlotRecovery:
             "overflow_backlog": sorted(self.overflow_backlog),
             "automatic_reconciliation_pending": sorted(self._auto_reconcile_ranges),
             "failed_reconciliation_ranges": sorted(self._failed_auto_reconcile_ranges),
+            "drain_timed_out": drain_timed_out,
         }
 
     def _schedule_auto_reconcile(self, start_slot: int, end_slot: int):
