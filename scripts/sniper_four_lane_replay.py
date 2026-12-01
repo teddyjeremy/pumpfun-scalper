@@ -97,7 +97,7 @@ def replay(data_dir, out_dir, stake_usd=1.0, starting_wallet_usd=10.0, gas_usd=0
           "The first-10-second dataset is the strategy information window; the separate outcome tape is not exposed to entry signals."]}
     os.makedirs(out_dir,exist_ok=True)
     with open(os.path.join(out_dir,"four_lane_forward_replay.json"),"w",encoding="utf-8") as f:
-        json.dump(result,f,indent=2,sort_keys=True); f.write("\\n")
+        json.dump(result,f,indent=2,sort_keys=True); f.write("\n")
     print(json.dumps({k:v for k,v in result.items() if k!="lanes"},indent=2))
     for lane,x in lanes.items():
         print(f"{lane}: closed={x['closed_trades']} W/L={x['wins']}/{x['losses']} net=${x['realized_net_pnl_usd']:.6f}")
