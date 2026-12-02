@@ -30,6 +30,10 @@ def read_jsonl(path):
 
 
 def _positive_entry_flow(tx):
+    # Rolling-flow research can attach an explicit, causally computed gate.
+    # Legacy paired replay rows retain the original transaction-local rule.
+    if "rolling_flow_gate_pass" in tx:
+        return bool(tx["rolling_flow_gate_pass"])
     return (
         int(tx.get("buy_count") or 0) > 0
         and float(tx.get("net_buy_sol") or 0) > 0
