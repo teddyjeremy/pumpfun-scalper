@@ -114,6 +114,7 @@ class Sniper:
         self.processed_feed_stale_skips = 0
         self.processed_feed_out_of_order_skips = 0
         self.processed_feed_errors = 0
+        self.last_processed_source_received_ms = 0
         self.launches: dict[str, Launch] = {}
         self.wallet = START_WALLET_USD
         self.open_mint: str | None = None
@@ -212,7 +213,18 @@ class Sniper:
             return None
 
         source_received_at = float(received_at)
-        received_ms = int(source_received_at * 1000)
+        source_received_ms = int(source_received_at * 1000)
+        if source_received_ms < self.last_processed_source_received_ms:
+            self.processed_feed_out_of_order_skips += 1
+            self.j.write("sniper_four_lane_dispatch_skips", {
+                "signature": str(signature), "slot": slot,
+                "source_received_ms": source_received_ms,
+                "last_source_received_ms": self.last_processed_source_received_ms,
+                "decision": "skipped_non_monotonic_processed_receive_time",
+            })
+            return None
+        self.last_processed_source_received_ms = source_received_ms
+
         discovery_deadline = self.started + DISCOVERY_SECONDS
         for kind, event in events:
             if kind != "create":
@@ -247,17 +259,19 @@ class Sniper:
 
         trade_events = [event for kind, event in events if kind == "trade"]
         feed_age_seconds = None
+        processing_feed_age_seconds = None
         if trade_events:
             timestamps = [int(event.get("timestamp") or 0) for event in trade_events]
             if any(timestamp <= 0 for timestamp in timestamps):
                 feed_age_seconds = None
             else:
-                feed_age_seconds = source_received_at - min(timestamps)
+                oldest_event_timestamp = min(timestamps)
+                feed_age_seconds = source_received_at - oldest_event_timestamp
             if feed_age_seconds is None or not -2.0 <= feed_age_seconds <= MAX_FEED_AGE_SECONDS:
                 self.processed_feed_stale_skips += 1
                 self.j.write("sniper_four_lane_dispatch_skips", {
                     "signature": str(signature), "slot": slot,
-                    "source_received_ms": received_ms,
+                    "source_received_ms": source_received_ms,
                     "feed_age_seconds": feed_age_seconds,
                     "max_allowed_age_seconds": MAX_FEED_AGE_SECONDS,
                     "decision": "skipped_stale_processed_feed",
@@ -265,31 +279,61 @@ class Sniper:
                 self._persist_state()
                 return None
 
-        if (
-            slot < self.four_lane_observer.last_slot
-            or received_ms < self.four_lane_observer.last_received_ms
-        ):
+            decision_received_ms = max(
+                source_received_ms,
+                int(time.time() * 1000),
+                self.four_lane_observer.last_received_ms + 1,
+            )
+            processing_feed_age_seconds = decision_received_ms / 1000.0 - oldest_event_timestamp
+            if not -2.0 <= processing_feed_age_seconds <= MAX_FEED_AGE_SECONDS:
+                self.processed_feed_stale_skips += 1
+                self.j.write("sniper_four_lane_dispatch_skips", {
+                    "signature": str(signature), "slot": slot,
+                    "source_received_ms": source_received_ms,
+                    "decision_received_ms": decision_received_ms,
+                    "source_feed_age_seconds": round(feed_age_seconds, 6),
+                    "processing_feed_age_seconds": round(processing_feed_age_seconds, 6),
+                    "max_allowed_age_seconds": MAX_FEED_AGE_SECONDS,
+                    "decision": "skipped_stale_before_strategy_evaluation",
+                })
+                self._persist_state()
+                return None
+        else:
+            decision_received_ms = max(
+                source_received_ms,
+                int(time.time() * 1000),
+                self.four_lane_observer.last_received_ms + 1,
+            )
+
+        if slot < self.four_lane_observer.last_slot:
             self.processed_feed_out_of_order_skips += 1
             self.j.write("sniper_four_lane_dispatch_skips", {
                 "signature": str(signature), "slot": slot,
                 "last_slot": self.four_lane_observer.last_slot,
-                "source_received_ms": received_ms,
-                "last_received_ms": self.four_lane_observer.last_received_ms,
+                "source_received_ms": source_received_ms,
+                "decision_received_ms": decision_received_ms,
                 "decision": "skipped_out_of_order_processed_notification",
             })
             self._persist_state()
             return None
 
+        # Timer state is advanced on the same decision clock used by the observer.
+        self.four_lane_observer.timer_tick(decision_received_ms)
         result = self.four_lane_observer.process_canonical_transaction(
-            events, self.launches, str(signature), slot, received_ms
+            events, self.launches, str(signature), slot, decision_received_ms
         )
         execution = result.get("execution") or {}
         self.j.write("sniper_four_lane_dispatch", {
             "signature": str(signature), "source_slot": slot, "dispatch_slot": slot,
-            "source_received_ms": received_ms, "dispatch_received_ms": received_ms,
+            "source_received_ms": source_received_ms,
+            "dispatch_received_ms": decision_received_ms,
             "source_endpoint": source_endpoint or "",
             "source_mode": "processed_websocket",
             "feed_age_seconds": round(feed_age_seconds, 6) if feed_age_seconds is not None else None,
+            "processing_feed_age_seconds": (
+                round(processing_feed_age_seconds, 6)
+                if processing_feed_age_seconds is not None else None
+            ),
             "observer_sequence": result.get("sequence"),
             "summaries_processed": result.get("summaries_processed", 0),
             "submitted": result.get("submitted", []),
@@ -510,6 +554,7 @@ class Sniper:
             "processed_feed_stale_skips": self.processed_feed_stale_skips,
             "processed_feed_out_of_order_skips": self.processed_feed_out_of_order_skips,
             "processed_feed_errors": self.processed_feed_errors,
+            "last_processed_source_received_ms": self.last_processed_source_received_ms,
         }
         self.state_store.save(state)
 
@@ -534,6 +579,7 @@ class Sniper:
         self.processed_feed_stale_skips = int(state.get("processed_feed_stale_skips", 0))
         self.processed_feed_out_of_order_skips = int(state.get("processed_feed_out_of_order_skips", 0))
         self.processed_feed_errors = int(state.get("processed_feed_errors", 0))
+        self.last_processed_source_received_ms = int(state.get("last_processed_source_received_ms", 0))
         lanes=state["lanes"]
         restore_lane(self.cluster_wallet_guard,lanes["cluster_wallet_guard"])
         if len(lanes["latency_lanes"]) != len(self.latency_lanes): raise RuntimeError("latency lane snapshot mismatch")
