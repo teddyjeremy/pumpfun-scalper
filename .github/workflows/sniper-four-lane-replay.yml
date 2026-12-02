@@ -1,0 +1,73 @@
+name: Replay four sniper lanes from a captured paper artifact
+
+on:
+  pull_request:
+    paths:
+      - pumpbot/four_lane_paper_observer.py
+      - pumpbot/sniper.py
+      - scripts/sniper_four_lane_replay.py
+      - .github/workflows/sniper-four-lane-replay.yml
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "Source GitHub Actions run containing the paper artifact"
+        required: true
+        default: "46882242576"
+        type: string
+      artifact_name:
+        description: "Exact source artifact name"
+        required: true
+        default: "pumpfun-launch-sniper-27"
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies and compile replay code
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          python -m compileall -q pumpbot scripts
+      - name: Download source paper artifact
+        uses: actions/download-artifact@v4
+        with:
+          repository: ${{ github.repository }}
+          run-id: ${{ github.event.inputs.source_run_id || '46882242576' }}
+          github-token: ${{ github.token }}
+          name: ${{ github.event.inputs.artifact_name || 'pumpfun-launch-sniper-27' }}
+          path: ./source
+      - name: Verify replay inputs
+        run: |
+          test -s ./source/data/sol_usd_snapshot.json
+          test -s ./source/data/sniper_transactions_sniper.jsonl
+          test -s ./source/data/sniper_canonical_events_sniper.jsonl
+          test -s ./source/data/sniper_four_lane_dispatch_sniper.jsonl
+      - name: Replay all four lanes with production rules
+        env:
+          SNIPER_ENTRY_WINDOW_SECONDS: "30"
+          SNIPER_TAKE_PROFIT: "0.20"
+          SNIPER_STOP_LOSS: "0.12"
+          SNIPER_MAX_HOLD_SECONDS: "30"
+        run: |
+          python -m scripts.sniper_four_lane_replay \
+            --data-dir ./source/data \
+            --out ./source/report
+      - name: Upload corrected four-lane replay
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sniper-four-lane-replay-${{ github.event.inputs.source_run_id || '46882242576' }}
+          path: ./source/report/four_lane_forward_replay.json
+          if-no-files-found: warn
+          retention-days: 14
