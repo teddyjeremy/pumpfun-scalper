@@ -1,4 +1,5 @@
 from scripts.positive_flow_research import rolling_rows
+from scripts.paired_latency_replay import replay_lane
 
 
 def tx(mint, sig, slot, observed, price, buyers, buy, sell, reserve_sol=100.0,
@@ -64,3 +65,19 @@ def test_rolling_flow_uses_wallet_buy_sol_when_buyer_wallet_list_is_empty():
     )
     assert result[-1]["buyer_wallets"] == ["A", "B"]
     assert result[-1]["rolling_flow_gate_pass"] is True
+
+
+
+def test_replay_refreshes_buyer_breadth_while_confirmation_window_is_open():
+    first = tx("M", "a", 1, 100.0, 1.00, ["A"], 0.30, 0.00)
+    first["rolling_flow_window_seconds"] = 1.0
+    first["rolling_flow_gate_pass"] = False
+    second = tx("M", "b", 2, 100.5, 1.02, ["A", "B"], 0.30, 0.00)
+    second["rolling_flow_window_seconds"] = 1.0
+    second["rolling_flow_gate_pass"] = True
+    replay = replay_lane(
+        [first, second], latency_seconds=0.5, wallet_loss_guard=False,
+        positive_entry_flow=True,
+    )
+    assert len(replay["entries"]) == 1
+    assert replay["entries"][0]["signal_buyer_count"] == 2
