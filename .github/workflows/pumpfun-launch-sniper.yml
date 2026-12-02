@@ -28,7 +28,11 @@ jobs:
       MODE: paper
       DATA_DIR: ./data
       HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
-      FEED_WS_URLS: wss://mainnet.helius-rpc.com/?api-key=${{ secrets.HELIUS_API_KEY }}
+      # Helius Atlas WebSocket endpoint. Feed supports parallel, deduplicated sources.
+      # Add SECONDARY_FEED_WS_URL as a repository Actions secret containing a full
+      # independent provider WSS URL to enable true provider failover.
+      FEED_WS_URLS: wss://mainnet.helius-rpc.com/?api-key=${{ secrets.HELIUS_API_KEY }},${{ secrets.SECONDARY_FEED_WS_URL }}
+      SECONDARY_FEED_WS_URL: ${{ secrets.SECONDARY_FEED_WS_URL }}
       SNIPER_DISCOVERY_SECONDS: ${{ inputs.discovery_minutes == '30' && '1800' || '3600' }}
       SNIPER_TAIL_SECONDS: "600"
       SNIPER_STAKE_USD: "1.00"
@@ -65,6 +69,15 @@ jobs:
           if [ -z "$HELIUS_API_KEY" ]; then
             echo "::error::Add HELIUS_API_KEY in repository Settings > Secrets and variables > Actions."
             exit 1
+          fi
+
+      - name: Check feed redundancy configuration
+        shell: bash
+        run: |
+          if [ -n "$SECONDARY_FEED_WS_URL" ]; then
+            echo "Two feed endpoints configured; notifications will be deduplicated across sources."
+          else
+            echo "::warning::Only Helius is configured. Add SECONDARY_FEED_WS_URL as an independent provider endpoint for failover."
           fi
 
       - name: Set up Python
@@ -149,6 +162,10 @@ jobs:
       - name: Build paired latency and flow replay
         if: always()
         run: python scripts/paired_latency_replay.py --data-dir ./data --out ./report
+ 
+      - name: Build rolling positive-flow threshold research
+        if: always()
+        run: python -m scripts.positive_flow_research --data-dir ./data --out ./report
 
       - name: Build wallet-loss policy ablation
         if: always()
