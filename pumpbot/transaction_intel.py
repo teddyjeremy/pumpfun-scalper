@@ -70,6 +70,9 @@ def build_transaction_summaries(events, launches: dict, signature: str, slot: in
                 final_virtual_token = int(ev.get("virtual_token_reserves") or 0)
         if launch.quote_mint != "SOL":
             continue
+        # Match the final reserve snapshot with the fee schedule attached to
+        # the same final trade event for executable exit-value estimates.
+        final_fee_event = rows[-1]
         summaries.append({
             "mint": mint, "symbol": launch.symbol, "creator": launch.creator,
             "signature": signature, "slot": int(slot or 0), "timestamp": timestamp,
@@ -89,6 +92,8 @@ def build_transaction_summaries(events, launches: dict, signature: str, slot: in
             "final_virtual_sol_reserves_raw": final_virtual_sol or None,
             "first_virtual_token_reserves_raw": first_virtual_token or None,
             "final_virtual_token_reserves_raw": final_virtual_token or None,
+            "fee_bps": _number(final_fee_event.get("fee_bps")),
+            "creator_fee_bps": _number(final_fee_event.get("creator_fee_bps")),
             "intra_transaction_price_move": round(final_price / first_price - 1.0, 6) if first_price and final_price else None,
         })
     return summaries
