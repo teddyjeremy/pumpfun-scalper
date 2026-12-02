@@ -46,6 +46,8 @@ The follow-up quality-gate change separates the two responsibilities:
 - The processed-websocket paper path must have dispatch records, stay within source and processing freshness limits, and finish without observer errors or poisoning.
 - Incomplete canonical recovery remains visible as GitHub Actions warnings because it affects historical audit completeness, but it no longer falsely reports that the independent fast paper path failed.
 
+The fast path now journals each eligible processed websocket payload, its source receive time, actual decision time, and eligible launch set in sniper_processed_events. Future replays prefer these exact payloads and fall back to canonical artifacts for older runs.
+
 The feed deduplicator also fingerprints decoded Pump events rather than provider-specific raw log lines. An initially empty notification can be upgraded if another provider supplies decoded events; genuinely conflicting decoded payloads remain quarantined and are reported as warnings.
 
 ## Code changes in the candidate branch
