@@ -319,8 +319,13 @@ class Sniper:
 
         # Timer state is advanced on the same decision clock used by the observer.
         self.four_lane_observer.timer_tick(decision_received_ms)
+        discovery_deadline = self.started + DISCOVERY_SECONDS
+        eligible_launches = {
+            mint: launch for mint, launch in self.launches.items()
+            if int(self.started) <= int(launch.created_at) <= int(discovery_deadline)
+        }
         result = self.four_lane_observer.process_canonical_transaction(
-            events, self.launches, str(signature), slot, decision_received_ms
+            events, eligible_launches, str(signature), slot, decision_received_ms
         )
         execution = result.get("execution") or {}
         self.j.write("sniper_four_lane_dispatch", {
@@ -392,10 +397,11 @@ class Sniper:
             if kind == "create":
                 mint = ev["mint"]
                 created_at = int(ev.get("timestamp") or received_at)
-                # Both processed-feed and recovered events must belong to this
-                # run's discovery window; recovery timing never widens eligibility.
+                # Recovery can deliver a launch after discovery closes. Keep it when
+                # its canonical on-chain creation time falls inside the discovery hour.
                 discovery_deadline = self.started + DISCOVERY_SECONDS
-                if mint in self.launches or not int(self.started) <= created_at <= int(discovery_deadline):
+                delayed_recovery = processing_at > discovery_deadline
+                if mint in self.launches or (delayed_recovery and not int(self.started) <= created_at <= int(discovery_deadline)):
                     continue
                 c = Launch(
                     mint=mint, created_at=created_at, creator=ev.get("creator"),
