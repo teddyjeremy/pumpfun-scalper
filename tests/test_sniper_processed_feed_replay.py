@@ -130,3 +130,49 @@ def test_lane_tp_sl_use_curve_liquidation_value_not_spot_mark():
         take = list(lane(summary) or [])
         assert len(take) == 1
         assert take[0].trigger == "take_profit_executable"
+
+
+
+def test_processed_feed_replay_prefers_exact_processed_event_payloads(tmp_path):
+    data = tmp_path / "data"
+    report = tmp_path / "report"
+    data.mkdir()
+    (data / "sol_usd_snapshot.json").write_text(
+        json.dumps({"sol_usd": 100.0}), encoding="utf-8"
+    )
+    _write_jsonl(
+        data / "sniper_launches_sniper.jsonl",
+        [{
+            "mint": "M1", "created_at": 1000, "creator": "creator",
+            "symbol": "M1", "name": "Mint one", "quote_mint": "SOL",
+            "create_signature": "create",
+        }],
+    )
+    event = {
+        "mint": "M1", "timestamp": 1000, "user": "buyer",
+        "is_buy": True, "sol_amount": 600_000_000,
+        "token_amount": 100_000_000, "virtual_sol_reserves": 100_000_000_000,
+        "virtual_token_reserves": 1_000_000_000_000,
+        "fee_bps": 100, "creator_fee_bps": 0,
+    }
+    _write_jsonl(
+        data / "sniper_processed_events_sniper.jsonl",
+        [{
+            "signature": "processed-sig", "slot": 10,
+            "source_received_at_epoch": 1000.5,
+            "source_received_ms": 1000500,
+            "decision_received_ms": 1000600,
+            "source_feed_age_seconds": 0.5,
+            "processing_feed_age_seconds": 0.6,
+            "eligible_mints": ["M1"],
+            "events": [{"kind": "trade", "event": event}],
+        }],
+    )
+
+    result = replay(str(data), str(report))
+
+    assert result["candidate_transactions"] == 1
+    assert result["replayed_transactions"] == 1
+    assert result["signal_clock"] == "actual callback processing timestamp"
+    assert result["event_payload_source"] == "persisted processed websocket event payloads"
+    assert result["signal_diagnostics"]["lane_c_seed_confirmation"]["seed_candidates"] == 1

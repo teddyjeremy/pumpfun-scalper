@@ -317,13 +317,31 @@ class Sniper:
             self._persist_state()
             return None
 
-        # Timer state is advanced on the same decision clock used by the observer.
-        self.four_lane_observer.timer_tick(decision_received_ms)
         discovery_deadline = self.started + DISCOVERY_SECONDS
         eligible_launches = {
             mint: launch for mint, launch in self.launches.items()
             if int(self.started) <= int(launch.created_at) <= int(discovery_deadline)
         }
+        # Preserve the exact timely processed payloads so future strategy replays
+        # do not depend on the slower confirmed-block audit queue.
+        self.j.write("sniper_processed_events", {
+            "signature": str(signature), "slot": slot,
+            "source_received_at_epoch": source_received_at,
+            "source_received_ms": source_received_ms,
+            "decision_received_ms": decision_received_ms,
+            "source_endpoint": source_endpoint or "",
+            "source_feed_age_seconds": (
+                round(feed_age_seconds, 6) if feed_age_seconds is not None else None
+            ),
+            "processing_feed_age_seconds": (
+                round(processing_feed_age_seconds, 6)
+                if processing_feed_age_seconds is not None else None
+            ),
+            "eligible_mints": sorted(eligible_launches),
+            "events": [{"kind": kind, "event": event} for kind, event in events],
+        })
+        # Timer state is advanced on the same decision clock used by the observer.
+        self.four_lane_observer.timer_tick(decision_received_ms)
         result = self.four_lane_observer.process_canonical_transaction(
             events, eligible_launches, str(signature), slot, decision_received_ms
         )
@@ -1183,6 +1201,7 @@ class Sniper:
                     "processed_feed_stale_skips": self.processed_feed_stale_skips,
                     "processed_feed_out_of_order_skips": self.processed_feed_out_of_order_skips,
                     "processed_feed_errors": self.processed_feed_errors,
+                    "observer_poisoned": self.four_lane_observer.poisoned,
                     "sequence": self.four_lane_observer.sequence,
                     "last_slot": self.four_lane_observer.last_slot,
                     "last_received_ms": self.four_lane_observer.last_received_ms,

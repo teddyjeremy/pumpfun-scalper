@@ -33,6 +33,7 @@ class Feed:
         self.disconnects: dict[str, int] = {}
         self.duplicates = 0
         self.conflicting_duplicate_signatures = 0
+        self.upgraded_signatures = 0
         self.signatures = 0
         self.decoded_events = 0
         self.notification_count = 0
@@ -49,21 +50,33 @@ class Feed:
         return {"endpoint_messages": dict(self.msgs), "connections": dict(self.connections),
                 "disconnects": dict(self.disconnects), "duplicate_signatures": self.duplicates,
                 "conflicting_duplicate_signatures": self.conflicting_duplicate_signatures,
+                "upgraded_signatures": self.upgraded_signatures,
                 "unique_signatures": self.signatures, "decoded_events": self.decoded_events,
                 "notifications": self.notification_count, "last_message_epoch": dict(self.last_msg)}
 
     @staticmethod
-    def _payload_fingerprint(logs: list[str]) -> str:
-        payload = json.dumps(logs or [], ensure_ascii=False, separators=(",", ":"), default=str)
+    def _payload_fingerprint(events: list[tuple[str, dict]]) -> str:
+        # Fingerprint decoded Pump events, not provider-specific raw log lines.
+        # Irrelevant program logs can differ while the trade payload is identical.
+        payload = json.dumps(events or [], ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
-    def _classify_signature(self, sig: str, fingerprint: str) -> str:
-        """Classify a signature across providers without replaying conflicting payloads."""
+    def _classify_signature(self, sig: str, fingerprint: str, event_count: int = 0) -> str:
+        """Classify duplicates; allow an empty notification to be upgraded by decoded events."""
         previous = self.seen.get(sig)
         if previous is not None:
             self.seen.move_to_end(sig)
-            return "duplicate" if previous == fingerprint else "conflict"
-        self.seen[sig] = fingerprint
+            if isinstance(previous, tuple):
+                previous_fingerprint, previous_count = previous
+            else:
+                previous_fingerprint, previous_count = previous, 0
+            if previous_fingerprint == fingerprint:
+                return "duplicate"
+            if previous_count == 0 and event_count > 0:
+                self.seen[sig] = (fingerprint, event_count)
+                return "upgrade"
+            return "conflict"
+        self.seen[sig] = (fingerprint, event_count)
         if len(self.seen) > 200_000:
             for _ in range(20_000):
                 self.seen.popitem(last=False)
@@ -71,7 +84,7 @@ class Feed:
 
     def _dedupe(self, sig: str) -> bool:
         # Backward-compatible helper used by existing tests.
-        return self._classify_signature(sig, "") == "new"
+        return self._classify_signature(sig, "", 0) == "new"
 
     async def _one(self, url: str):
         name = redact(url)
@@ -113,21 +126,30 @@ class Feed:
                             self._telemetry(name, "notification_without_signature")
                             continue
                         logs = v.get("logs") or []
-                        fingerprint = self._payload_fingerprint(logs)
-                        classification = self._classify_signature(sig, fingerprint)
+                        evs = events_from_logs(logs)
+                        fingerprint = self._payload_fingerprint(evs)
+                        classification = self._classify_signature(sig, fingerprint, len(evs))
                         if classification == "duplicate":
                             self.duplicates += 1
                             self._telemetry(name, "duplicate_signature", signature=sig, payload_fingerprint=fingerprint)
                             continue
                         if classification == "conflict":
                             self.conflicting_duplicate_signatures += 1
+                            previous = self.seen.get(sig)
+                            previous_fingerprint, previous_count = previous if isinstance(previous, tuple) else (previous, 0)
                             self._telemetry(name, "conflicting_duplicate_signature", signature=sig,
-                                            first_payload_fingerprint=self.seen.get(sig),
+                                            first_payload_fingerprint=previous_fingerprint,
+                                            first_event_count=previous_count,
                                             conflicting_payload_fingerprint=fingerprint,
+                                            conflicting_event_count=len(evs),
                                             action="quarantined_not_forwarded")
                             continue
-                        self.signatures += 1
-                        evs = events_from_logs(logs)
+                        if classification == "upgrade":
+                            self.upgraded_signatures += 1
+                            self._telemetry(name, "signature_payload_upgraded", signature=sig,
+                                            payload_fingerprint=fingerprint, event_count=len(evs))
+                        else:
+                            self.signatures += 1
                         context_slot = (res.get("context") or {}).get("slot")
                         if isinstance(context_slot, int) and not isinstance(context_slot, bool) and context_slot > 0:
                             self.last_slot[name] = max(context_slot, self.last_slot.get(name, 0))

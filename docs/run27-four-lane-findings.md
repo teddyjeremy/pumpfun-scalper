@@ -36,6 +36,20 @@ The actual sell still fills on a later eligible transaction, so the quote at dec
 
 The estimated gross execution-cost hurdle in the microstructure report was approximately 8.68%. The quartile findings are exploratory and subject to multiple-comparison bias; they are not ready for production rules.
 
+## Why the original GitHub Action failed
+
+The failed run was on an older recovery implementation. Feed telemetry recorded 90 websocket disconnects and 49 cross-provider payload conflicts. Six reconnect gaps were scheduled for automatic slot reconciliation; one gap spanned 11,265 slots. That gap flooded the confirmed-recovery queue and left 10,446 slots unresolved at shutdown, with 8,192 pending and 2,260 deferred.
+
+The current main recovery implementation already caps automatic gap reconciliation at 1,000 slots and uses a longer drain window. Large gaps are now recorded as nonblocking audit gaps instead of being expanded into thousands of queued block fetches.
+
+The follow-up quality-gate change separates the two responsibilities:
+- The processed-websocket paper path must have dispatch records, stay within source and processing freshness limits, and finish without observer errors or poisoning.
+- Incomplete canonical recovery remains visible as GitHub Actions warnings because it affects historical audit completeness, but it no longer falsely reports that the independent fast paper path failed.
+
+The fast path now journals each eligible processed websocket payload, its source receive time, actual decision time, and eligible launch set in sniper_processed_events. Future replays prefer these exact payloads and fall back to canonical artifacts for older runs.
+
+The feed deduplicator also fingerprints decoded Pump events rather than provider-specific raw log lines. An initially empty notification can be upgraded if another provider supplies decoded events; genuinely conflicting decoded payloads remain quarantined and are reported as warnings.
+
 ## Code changes in the candidate branch
 
 - Four-lane paper decisions now consume fresh processed-websocket notifications immediately; canonical confirmed-block recovery continues independently for integrity, tape capture and research.
