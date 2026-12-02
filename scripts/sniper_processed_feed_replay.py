@@ -44,6 +44,151 @@ def read_jsonl(path: str) -> list[dict]:
     return rows
 
 
+def signal_diagnostics(candidates: list[dict], entry_window_seconds: int = 30) -> dict[str, Any]:
+    rows = []
+    for item in candidates:
+        for summary in item["rows"]:
+            try:
+                t_plus = float(summary.get("t_plus"))
+            except (TypeError, ValueError):
+                continue
+            if 0 <= t_plus <= entry_window_seconds:
+                rows.append({
+                    **summary,
+                    "_received_ms": item["received_ms"],
+                    "_slot": item["slot"],
+                })
+    rows.sort(key=lambda row: (
+        row["_received_ms"],
+        int(row.get("observation_sequence") or 0),
+        row["_slot"],
+    ))
+
+    multi_buyer = [row for row in rows if int(row.get("buyer_count") or 0) >= 2]
+    buy_size = [row for row in multi_buyer if float(row.get("buy_sol") or 0.0) >= 0.5]
+    positive_flow = [row for row in buy_size if float(row.get("net_buy_sol") or 0.0) > 0]
+    creator_clear = [row for row in positive_flow if not bool(row.get("creator_sell"))]
+
+    pending: dict[str, dict] = {}
+    lane_c = defaultdict(int)
+    for row in rows:
+        mint = str(row.get("mint") or "")
+        if not mint:
+            continue
+        now_ms = int(row["_received_ms"])
+        slot = int(row["_slot"])
+        state = pending.get(mint)
+        # Match the observer timer: expire a probe before evaluating this event.
+        if state and now_ms - state["signal_ms"] > 3000:
+            pending.pop(mint, None)
+            lane_c["expired_before_confirmation"] += 1
+            state = None
+        if state:
+            if slot <= state["signal_slot"]:
+                lane_c["same_or_older_slot"] += 1
+                continue
+            reasons = []
+            if int(row.get("buyer_count") or 0) < 2:
+                reasons.append("confirmation_buyers_below_two")
+            if float(row.get("buy_sol") or 0.0) < 0.5:
+                reasons.append("confirmation_buy_below_0_5_sol")
+            if float(row.get("net_buy_sol") or 0.0) <= 0:
+                reasons.append("confirmation_net_flow_nonpositive")
+            if bool(row.get("creator_sell")):
+                reasons.append("confirmation_creator_sell")
+            signal_price = float(state.get("signal_price") or 0.0)
+            current_price = float(row.get("final_price_sol") or 0.0)
+            move = current_price / signal_price - 1.0 if signal_price > 0 and current_price > 0 else None
+            if move is None or move < 0.05:
+                reasons.append("confirmation_move_below_five_percent")
+            if not reasons:
+                lane_c["confirmed"] += 1
+                pending.pop(mint, None)
+            else:
+                for reason in reasons:
+                    lane_c[reason] += 1
+            continue
+        if (
+            int(row.get("buyer_count") or 0) >= 1
+            and float(row.get("buy_sol") or 0.0) >= 0.5
+            and float(row.get("net_buy_sol") or 0.0) > 0
+            and not bool(row.get("creator_sell"))
+        ):
+            pending[mint] = {
+                "signal_ms": now_ms,
+                "signal_slot": slot,
+                "signal_price": row.get("final_price_sol"),
+            }
+            lane_c["seed_candidates"] += 1
+
+    # Raw Lane A rolling signals before its one-position and per-mint cooldown locks.
+    history: dict[str, list[dict]] = defaultdict(list)
+    lane_a_signals = 0
+    for row in rows:
+        mint = str(row.get("mint") or "")
+        now_ms = int(row["_received_ms"])
+        history[mint] = [item for item in history[mint] if now_ms - item["received_ms"] <= 1000]
+        history[mint].append({
+            "received_ms": now_ms,
+            "buyers": set(row.get("buyer_wallets") or []),
+            "buy": float(row.get("buy_sol") or 0.0),
+            "sell": float(row.get("sell_sol") or 0.0),
+            "net": float(row.get("net_buy_sol") or 0.0),
+            "creator_buy": bool(row.get("creator_buy")),
+            "creator_sell": bool(row.get("creator_sell")),
+            "first": float(row.get("first_event_price_sol") or row.get("final_price_sol") or 0.0),
+            "price": float(row.get("final_price_sol") or 0.0),
+        })
+        window = history[mint]
+        buyers = set().union(*(item["buyers"] for item in window))
+        gross = sum(item["buy"] for item in window)
+        net = sum(item["net"] for item in window)
+        sells = sum(item["sell"] for item in window)
+        first_price = next((item["first"] for item in window if item["first"] > 0), 0.0)
+        current_price = float(row.get("final_price_sol") or 0.0)
+        move = current_price / first_price - 1.0 if first_price and current_price else None
+        sell_ratio = sells / gross if gross else float("inf")
+        if (
+            len(window) >= 2 and len(buyers) >= 2 and gross >= 0.10 and net >= 0.10
+            and not any(item["creator_buy"] or item["creator_sell"] for item in window)
+            and sell_ratio <= 0.25 and move is not None and 0.08 <= move <= 0.15
+        ):
+            lane_a_signals += 1
+
+    return {
+        "launch_window_seconds": entry_window_seconds,
+        "fresh_launch_window_summaries": len(rows),
+        "distinct_launch_mints": len({str(row.get("mint")) for row in rows}),
+        "lane_a_raw_rolling_signals_before_portfolio_and_cooldown": lane_a_signals,
+        "lane_b_same_transaction_gates": {
+            "summaries": len(rows),
+            "multi_buyer": len(multi_buyer),
+            "multi_buyer_buy_at_least_0_5_sol": len(buy_size),
+            "positive_net_flow": len(positive_flow),
+            "creator_sell_clear": len(creator_clear),
+            "fully_eligible": len(creator_clear),
+        },
+        "lane_d_same_transaction_gates": {
+            "summaries": len(rows),
+            "multi_buyer": len(multi_buyer),
+            "multi_buyer_buy_at_least_0_5_sol": len(buy_size),
+            "positive_net_flow": len(positive_flow),
+            "creator_sell_clear": len(creator_clear),
+            "fully_eligible_before_wallet_locks": len(creator_clear),
+        },
+        "lane_c_seed_confirmation": {
+            "seed_buyers_minimum": 1,
+            "seed_buy_sol_minimum": 0.5,
+            "confirmation_buyers_minimum": 2,
+            "confirmation_buy_sol_minimum": 0.5,
+            "confirmation_move_minimum": 0.05,
+            "confirmation_window_ms": 3000,
+            **dict(lane_c),
+            "pending_at_end": len(pending),
+        },
+    }
+
+
 def replay(
     data_dir: str,
     out_dir: str,
@@ -213,6 +358,7 @@ def replay(
 
     result = {
         "schema_version": 1,
+        "signal_diagnostics": signal_diagnostics(candidates, entry_window_seconds=30),
         "paper_only": True,
         "replay_model": "causal four-lane replay over source-feed-fresh websocket-observed transactions",
         "signal_clock": "original processed websocket receive timestamp",
@@ -236,8 +382,8 @@ def replay(
         "skipped": dict(skipped),
         "lanes": lanes,
         "limitations": [
-            "Offline counterfactual only; production dispatch remains confirmed-block ordered.",
-            "Canonical event payloads are paired with original websocket receive timestamps; this estimates processed-feed decision availability but is not a persisted live processed-feed fill stream.",
+            "Offline counterfactual using original websocket receive timestamps; production processed-feed dispatch is logged separately in sniper_four_lane_dispatch.",
+            "Canonical event payloads are paired with original websocket receive timestamps. The replay uses source receive time as its decision clock and may be slightly optimistic versus actual callback processing time.",
             "Transactions missing an original websocket receive timestamp or exceeding the freshness limit are excluded, never backdated.",
             "Out-of-order lower-slot notifications are skipped rather than reordered into the past.",
             "Virtual reserve fills do not model leader inclusion, priority-fee bidding, RPC submission failures or guaranteed execution.",
