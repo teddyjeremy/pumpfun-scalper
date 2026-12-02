@@ -65,6 +65,8 @@ def quality_errors(
     dispatch_rows = dispatch_rows or []
     observer_shutdown = observer_shutdown or {}
     errors = []
+    if not observer_shutdown:
+        errors.append("no four-lane observer shutdown report exists")
     processed_rows = [
         row for row in dispatch_rows
         if row.get("source_mode") == "processed_websocket"
