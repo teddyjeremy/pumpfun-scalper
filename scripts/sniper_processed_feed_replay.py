@@ -129,6 +129,7 @@ def replay(
         stop_loss=stop_loss,
         max_hold_ms=max_hold_ms,
         min_buyers=2,
+        gas_quote=gas_sol,
         lane_a_max_hold_ms=min(max_hold_ms, 10_000),
     )
     wallets = {
@@ -149,8 +150,20 @@ def replay(
         if item["slot"] < previous_slot:
             skipped["out_of_order_processed_notification"] += 1
             continue
+        fee_by_mint = {}
+        for kind, payload in item["events"]:
+            if kind == "trade" and payload.get("mint"):
+                fee_by_mint[str(payload["mint"])] = {
+                    "fee_bps": payload.get("fee_bps", 0),
+                    "creator_fee_bps": payload.get("creator_fee_bps", 0),
+                }
         summaries = [
-            {**row, "received_ms": item["received_ms"], "slot": item["slot"]}
+            {
+                **row,
+                "received_ms": item["received_ms"],
+                "slot": item["slot"],
+                **fee_by_mint.get(str(row.get("mint")), {}),
+            }
             for row in item["rows"]
         ]
         observer.timer_tick(item["received_ms"])
