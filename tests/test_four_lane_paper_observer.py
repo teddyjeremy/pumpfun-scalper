@@ -628,3 +628,18 @@ def test_lane_c_pending_confirmation_can_finish_just_after_entry_window():
     assert first["submitted"] == []
     second = observer.process_transaction(confirmation, ev(), "confirm", 11, 200)
     assert [item["lane"] for item in second["submitted"]] == ["C"]
+
+
+
+def test_legacy_observer_checkpoint_restores_with_runtime_entry_window():
+    from pumpbot.four_lane_adapters import make_default_adapters
+    wallets = {lane: VirtualWallet(lane, 10, gas_quote=0) for lane in "ABCD"}
+    original = FourLanePaperObserver(make_default_adapters(), wallets)
+    legacy = original.snapshot()
+    legacy["schema_version"] = 3
+    legacy.pop("entry_window_seconds")
+
+    restored = FourLanePaperObserver.from_snapshot(
+        legacy, make_default_adapters(), entry_window_seconds=30
+    )
+    assert restored.entry_window_seconds == 30
