@@ -26,7 +26,8 @@ def read_jsonl(path):
                     continue
     return rows
 
-def replay(data_dir, out_dir, stake_usd=1.0, starting_wallet_usd=10.0, gas_usd=0.0285):
+def replay(data_dir, out_dir, stake_usd=1.0, starting_wallet_usd=10.0, gas_usd=0.0285,
+           source_mode="actionable_dispatch", max_feed_age_seconds=3.0):
     with open(os.path.join(data_dir,"sol_usd_snapshot.json"),encoding="utf-8") as f:
         sol_usd=float(json.load(f)["sol_usd"])
     if sol_usd<=0 or stake_usd<=0 or starting_wallet_usd<=0 or gas_usd<0:
@@ -39,9 +40,35 @@ def replay(data_dir, out_dir, stake_usd=1.0, starting_wallet_usd=10.0, gas_usd=0
         if row.get("signature") and isinstance(row.get("payload"),dict):
             events[str(row["signature"])].append((int(row.get("event_index") or 0),
                 str(row.get("event_type") or ""),row["payload"]))
-    dispatches=[r for r in read_jsonl(os.path.join(data_dir,"sniper_four_lane_dispatch_sniper.jsonl"))
-                if r.get("execution_status")=="applied"]
-    dispatches.sort(key=lambda r:(int(r.get("observer_sequence") or 0),int(r.get("dispatch_slot") or 0)))
+    if source_mode == "actionable_dispatch":
+        dispatches=[r for r in read_jsonl(os.path.join(data_dir,"sniper_four_lane_dispatch_sniper.jsonl"))
+                    if r.get("execution_status")=="applied"]
+        dispatches.sort(key=lambda r:(int(r.get("observer_sequence") or 0),int(r.get("dispatch_slot") or 0)))
+    elif source_mode == "websocket_arrival":
+        # Counterfactual: process the decoded processed-WebSocket notification
+        # at its actual arrival time, rather than when confirmed-block recovery
+        # eventually catches up. Keep only notifications inside the live age gate.
+        dispatches=[]
+        for sig, rows in summaries.items():
+            arrivals=[float(row["feed_received_at_epoch"]) for row in rows
+                      if isinstance(row.get("feed_received_at_epoch"),(int,float))]
+            ages=[float(row["feed_latency_seconds"]) for row in rows
+                  if isinstance(row.get("feed_latency_seconds"),(int,float))]
+            if len(arrivals)!=len(rows) or len(ages)!=len(rows) or not rows:
+                continue
+            if min(ages)<-2.0 or max(ages)>max_feed_age_seconds:
+                continue
+            dispatches.append({
+                "signature":sig,
+                "dispatch_slot":int(rows[0].get("slot") or 0),
+                "dispatch_received_ms":int(max(arrivals)*1000),
+                "source_feed_age_seconds":max(ages),
+            })
+        dispatches.sort(key=lambda r:(int(r["dispatch_received_ms"]),int(r["dispatch_slot"]),r["signature"]))
+        for index, row in enumerate(dispatches, start=1):
+            row["observer_sequence"]=index
+    else:
+        raise ValueError("source_mode must be actionable_dispatch or websocket_arrival")
     delay=max(1,int(float(os.environ.get("SNIPER_ENTRY_CONFIRM_SECONDS","3"))*100))
     tp=float(os.environ.get("SNIPER_TAKE_PROFIT","0.20"))
     sl=float(os.environ.get("SNIPER_STOP_LOSS","0.12"))
@@ -69,16 +96,19 @@ def replay(data_dir, out_dir, stake_usd=1.0, starting_wallet_usd=10.0, gas_usd=0
             skipped["missing_replay_inputs"]+=1; continue
         if seq<=previous:
             skipped["non_increasing_observer_sequence"]+=1; continue
+        if source_mode == "websocket_arrival" and slot < observer.last_slot:
+            skipped["out_of_order_websocket_slot"]+=1; previous=seq; continue
         previous=seq
-        # The production summary intentionally omits receive time; bind the exact
-        # recorded actionable dispatch time, never the on-chain timestamp.
+        # Bind the actual source notification time in websocket mode; the
+        # canonical-dispatch mode uses the recorded confirmed-processing time.
         txs=[{**row,"received_ms":received,"slot":slot} for row in txs]
         try:
-            # Match the production one-second timer: pending orders can expire
-            # even when no transaction arrives for the mint.
             observer.timer_tick(received)
-            observer.process_transaction(txs,[(kind,payload) for _,kind,payload in raw],
-                                         sig,slot,received)
+            observer.process_transaction(
+                txs,[(kind,payload) for _,kind,payload in raw],
+                sig,slot,received,
+                trust_received_time=(source_mode == "websocket_arrival"),
+            )
         except (ValueError,RuntimeError):
             skipped["observer_rejected_input"]+=1; continue
         replayed+=1
@@ -103,7 +133,8 @@ def replay(data_dir, out_dir, stake_usd=1.0, starting_wallet_usd=10.0, gas_usd=0
             "open_position":state["position"],"pending_order":state["pending"],
             "orders":state["orders"],"fills":state["fills"]}
     result={"schema_version":1,"paper_only":True,
-        "replay_model":"causal four-lane forward observer over recorded actionable canonical feed sequence",
+        "replay_model":("causal four-lane observer over confirmed actionable canonical dispatches" if source_mode == "actionable_dispatch" else "counterfactual four-lane observer over original WebSocket arrival times"),
+        "source_mode":source_mode,"max_feed_age_seconds":max_feed_age_seconds,
         "sol_usd":sol_usd,"stake_usd":stake_usd,"starting_wallet_usd_per_lane":starting_wallet_usd,
         "gas_usd_round_trip":gas_usd,"entry_delay_ms":delay,"take_profit":tp,
         "stop_loss":sl,"max_hold_ms":hold,"entry_decision_window_seconds":entry_window_seconds,"actionable_dispatch_records":len(dispatches),
@@ -114,7 +145,8 @@ def replay(data_dir, out_dir, stake_usd=1.0, starting_wallet_usd=10.0, gas_usd=0
           "Virtual reserve fills are counterfactual reference fills; priority bidding, network inclusion probability and real failed transactions are not observed.",
           "Same-slot order is inherited from the recorded forward observer sequence.",
           "New entries are restricted to the configured launch-age window; pending orders and open positions continue to receive later events.",
-          "The separate outcome tape is not exposed to entry signals."]}
+          "The separate outcome tape is not exposed to entry signals.",
+          *(["WebSocket-arrival mode is a counterfactual for immediate processing of processed logsSubscribe notifications; it is not the old confirmed-block recovery dispatch path."] if source_mode == "websocket_arrival" else [])]}
     os.makedirs(out_dir,exist_ok=True)
     with open(os.path.join(out_dir,"four_lane_forward_replay.json"),"w",encoding="utf-8") as f:
         json.dump(result,f,indent=2,sort_keys=True); f.write("\n")
@@ -129,7 +161,10 @@ def main():
     p.add_argument("--stake-usd",type=float,default=1.0)
     p.add_argument("--starting-wallet-usd",type=float,default=10.0)
     p.add_argument("--gas-usd",type=float,default=0.0285)
+    p.add_argument("--source-mode",choices=["actionable_dispatch","websocket_arrival"],default="actionable_dispatch")
+    p.add_argument("--max-feed-age-seconds",type=float,default=3.0)
     a=p.parse_args()
-    replay(a.data_dir,a.out,a.stake_usd,a.starting_wallet_usd,a.gas_usd)
+    replay(a.data_dir,a.out,a.stake_usd,a.starting_wallet_usd,a.gas_usd,
+           a.source_mode,a.max_feed_age_seconds)
 
 if __name__=="__main__": main()
