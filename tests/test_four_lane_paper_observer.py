@@ -702,3 +702,65 @@ def test_adapter_checkpoint_restores_gas_quote_used_by_executable_exit_estimator
     assert restored.adapters["B"].gas_quote == pytest.approx(0.000123)
     assert restored.adapters["C"].gas_quote == pytest.approx(0.000123)
     assert restored.adapters["D"].gas_quote == pytest.approx(0.000123)
+
+
+
+def test_lane_c_uses_single_buyer_seed_but_requires_multi_buyer_confirmation():
+    from pumpbot.four_lane_adapters import LaneCAdapter
+
+    lane = LaneCAdapter(
+        stake=0.01, delay_ms=10, confirm_ms=1000,
+        min_signal_buyers=1, min_buyers=2, min_buy_sol=0.5, min_move=0.05,
+    )
+    signal = {
+        "mint": "C-SEED", "signature": "seed", "received_ms": 1000,
+        "slot": 10, "buyer_count": 1, "buyer_wallets": ["w1"],
+        "buy_sol": 0.8, "net_buy_sol": 0.8, "creator_sell": False,
+        "final_price_sol": 1e-8,
+    }
+    assert lane(signal) is None
+    assert "C-SEED" in lane.pending
+
+    confirmation = {
+        **signal, "signature": "confirm", "received_ms": 1500, "slot": 11,
+        "buyer_count": 2, "buyer_wallets": ["w1", "w2"],
+        "buy_sol": 0.8, "net_buy_sol": 0.8, "final_price_sol": 1.06e-8,
+    }
+    intents = list(lane(confirmation) or [])
+    assert len(intents) == 1
+    assert intents[0].side == "buy"
+    assert intents[0].trigger == "high_conviction_confirm"
+
+
+def test_lane_c_timer_expires_unconfirmed_single_buyer_seed():
+    from pumpbot.four_lane_adapters import LaneCAdapter
+
+    adapters = adapters_noop()
+    adapters["C"] = LaneCAdapter(
+        stake=0.01, delay_ms=10, confirm_ms=100,
+        min_signal_buyers=1, min_buyers=2, min_buy_sol=0.5,
+    )
+    observer = FourLanePaperObserver(
+        adapters, {lane: VirtualWallet(lane, 10, gas_quote=0) for lane in "ABCD"},
+        entry_window_seconds=30,
+    )
+    signal = {
+        "mint": "C-SEED", "signature": "seed", "received_ms": 100,
+        "slot": 1, "t_plus": 1, "buyer_count": 1, "buyer_wallets": ["w1"],
+        "buy_sol": 0.8, "net_buy_sol": 0.8, "creator_sell": False,
+        "final_price_sol": 1e-8,
+    }
+    observer.process_transaction(signal, ev(), "seed", 1, 100)
+    assert "C-SEED" in adapters["C"].pending
+    observer.timer_tick(201)
+    assert "C-SEED" not in adapters["C"].pending
+
+    late_confirmation = {
+        **signal, "signature": "late-confirm", "received_ms": 202, "slot": 2,
+        "buyer_count": 2, "buyer_wallets": ["w1", "w2"],
+        "buy_sol": 0.8, "net_buy_sol": 0.8, "final_price_sol": 1.06e-8,
+    }
+    result = observer.process_transaction(
+        late_confirmation, ev(), "late-confirm", 2, 202
+    )
+    assert not any(item["lane"] == "C" for item in result["submitted"])
