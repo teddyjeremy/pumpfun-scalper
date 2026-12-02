@@ -93,6 +93,9 @@ jobs:
           pytest -q
           python -m compileall -q pumpbot scripts
 
+      - name: Verify all configured WebSocket feeds before observation
+        run: python -m scripts.check_feed_endpoints --timeout 15
+
       - name: Snapshot live SOL/USD rate for this paper run
         shell: bash
         run: |

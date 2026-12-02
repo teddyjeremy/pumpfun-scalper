@@ -46,3 +46,23 @@ def test_redact_hides_keys(monkeypatch):
     fake = "wss://rpc.invalid/?api-" + "key=" + "SECRETSECRET"
     s = redact(fake + " and https://example-rpc.invalid/abcdefghijklmnop")
     assert "SECRETSECRET" not in s and "abcdefghijklmnop" not in s
+
+
+def test_http_provider_endpoint_is_normalized_to_websocket(monkeypatch):
+    monkeypatch.setenv(
+        "FEED_WS_URLS",
+        "wss://mainnet.helius-rpc.com/?api-key=HELIUS,"
+        "https://example.solana-mainnet.quiknode.pro/secret-token/",
+    )
+    urls = Config.from_env().feed_ws_urls
+    assert urls == [
+        "wss://mainnet.helius-rpc.com/?api-key=HELIUS",
+        "wss://example.solana-mainnet.quiknode.pro/secret-token/",
+    ]
+
+
+def test_invalid_feed_endpoint_fails_fast(monkeypatch):
+    monkeypatch.setenv("FEED_WS_URLS", "https://")
+    import pytest
+    with pytest.raises(ValueError, match="FEED_WS_URLS entries"):
+        Config.from_env()
