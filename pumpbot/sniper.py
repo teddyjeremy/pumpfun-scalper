@@ -507,6 +507,9 @@ class Sniper:
             "stats": self.stats, "transaction_sequence": self.transaction_sequence,
             "lanes": self._lane_snapshot(),
             "four_lane_observer": self.four_lane_observer.snapshot(),
+            "processed_feed_stale_skips": self.processed_feed_stale_skips,
+            "processed_feed_out_of_order_skips": self.processed_feed_out_of_order_skips,
+            "processed_feed_errors": self.processed_feed_errors,
         }
         self.state_store.save(state)
 
@@ -528,6 +531,9 @@ class Sniper:
         self.launches={k:Launch(**v) for k,v in state["launches"].items()}
         self.stats=state["stats"]
         self.transaction_sequence=state["transaction_sequence"]
+        self.processed_feed_stale_skips = int(state.get("processed_feed_stale_skips", 0))
+        self.processed_feed_out_of_order_skips = int(state.get("processed_feed_out_of_order_skips", 0))
+        self.processed_feed_errors = int(state.get("processed_feed_errors", 0))
         lanes=state["lanes"]
         restore_lane(self.cluster_wallet_guard,lanes["cluster_wallet_guard"])
         if len(lanes["latency_lanes"]) != len(self.latency_lanes): raise RuntimeError("latency lane snapshot mismatch")
@@ -1109,8 +1115,12 @@ class Sniper:
                     lane.prefix: len(lane.locked_wallets) for lane in self.latency_lanes
                 },
                 "four_lane_observer_at_shutdown": {
+                    "source_mode": "processed_websocket",
                     "max_feed_age_seconds": MAX_FEED_AGE_SECONDS,
                     "stale_transaction_skips": self.stale_transaction_skips,
+                    "processed_feed_stale_skips": self.processed_feed_stale_skips,
+                    "processed_feed_out_of_order_skips": self.processed_feed_out_of_order_skips,
+                    "processed_feed_errors": self.processed_feed_errors,
                     "sequence": self.four_lane_observer.sequence,
                     "last_slot": self.four_lane_observer.last_slot,
                     "last_received_ms": self.four_lane_observer.last_received_ms,
