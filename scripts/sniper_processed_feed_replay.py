@@ -156,7 +156,7 @@ def replay(
                 item["slot"],
                 item["received_ms"],
             )
-        except (ValueError, RuntimeError) as exc:
+        except ValueError as exc:
             skipped["observer_rejected_input"] += 1
             continue
         previous_received_ms = item["received_ms"]
