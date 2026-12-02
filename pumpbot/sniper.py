@@ -452,7 +452,10 @@ class Sniper:
         restore_lane(self.v2_lane,lanes["v2_lane"])
         restore_lane(self.v3_lane,lanes["v3_lane"])
         if "four_lane_observer" in state:
-            self.four_lane_observer = FourLanePaperObserver.from_snapshot(state["four_lane_observer"], self.four_lane_observer.adapters)
+            self.four_lane_observer = FourLanePaperObserver.from_snapshot(
+                state["four_lane_observer"], self.four_lane_observer.adapters,
+                entry_window_seconds=ENTRY_WINDOW_SECONDS,
+            )
         self.j.log("Restored paper lane state snapshot; event replay across partial callback boundaries remains quarantined by dispatch ledger.")
 
     def _trade_launch(self, c: Launch, ev: dict, signature: str, price: float, t: int):
