@@ -1,0 +1,35 @@
+name: Solana feed endpoint preflight
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-feeds:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
+      SECONDARY_FEED_WS_URL: ${{ secrets.SECONDARY_FEED_WS_URL }}
+      FEED_WS_URLS: wss://mainnet.helius-rpc.com/?api-key=${{ secrets.HELIUS_API_KEY }},${{ secrets.SECONDARY_FEED_WS_URL }}
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install feed dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Verify Helius and secondary provider WebSocket handshakes
+        run: python -m scripts.check_feed_endpoints --timeout 15
