@@ -1,43 +1,90 @@
-from scripts.sniper_run_quality_gate import quality_errors
+from scripts.sniper_run_quality_gate import quality_errors, quality_warnings
 
 
-def complete_recovery():
+def recovery_report():
     return {
-        "drain_timed_out": False,
-        "unresolved_slots_at_shutdown": [],
-        "overflow_backlog": [],
+        "drain_timed_out": True,
+        "unresolved_slots_at_shutdown": [498, 499],
+        "overflow_backlog": [501, 502],
         "failed_reconciliation_ranges": [],
+        "nonblocking_gap_ranges": [[400, 500]],
         "automatic_reconciliation_pending": [],
-        "pending_slots": [],
-        "prefetch_tasks_at_shutdown": 0,
+        "pending_slots": [503],
+        "prefetch_tasks_at_shutdown": 1,
         "terminal_fetch_failures": 0,
         "dispatch_failures": 0,
-        "highest_notified_slot": 500,
+        "highest_notified_slot": 600,
         "last_recovered_slot": 500,
     }
 
 
-def test_quality_gate_accepts_complete_confirmed_slot_capture():
-    assert quality_errors(complete_recovery(), [{"execution_status": "applied", "feed_age_seconds": 2.2}]) == []
+def processed_dispatches():
+    return [
+        {
+            "source_mode": "processed_websocket",
+            "execution_status": "applied",
+            "feed_age_seconds": 1.2,
+            "processing_feed_age_seconds": 1.3,
+        },
+        {
+            "source_mode": "processed_websocket",
+            "execution_status": "applied",
+            "feed_age_seconds": 2.0,
+            "processing_feed_age_seconds": 2.1,
+        },
+    ]
 
 
-def test_quality_gate_rejects_unresolved_slots_and_timeout():
-    report = complete_recovery()
-    report["drain_timed_out"] = True
-    report["unresolved_slots_at_shutdown"] = [498, 499]
-    errors = quality_errors(report)
-    assert any("drain" in item for item in errors)
-    assert any("2 confirmed slots" in item for item in errors)
+def observer_report():
+    return {
+        "source_mode": "processed_websocket",
+        "processed_feed_errors": 0,
+        "observer_poisoned": False,
+    }
 
 
-def test_quality_gate_rejects_incomplete_recovery_watermark():
-    report = complete_recovery()
-    report["last_recovered_slot"] = 499
-    assert any("did not reach highest notified slot" in item for item in quality_errors(report))
+def test_quality_gate_accepts_fast_paper_path_with_canonical_recovery_warnings():
+    report = recovery_report()
+    assert quality_errors(report, processed_dispatches(), observer_report()) == []
+    warnings = quality_warnings(report)
+    assert any("canonical slots remain unresolved" in item for item in warnings)
+    assert any("large websocket reconnect gaps" in item for item in warnings)
 
 
-def test_quality_gate_rejects_stale_strategy_dispatch():
-    errors = quality_errors(complete_recovery(), [
-        {"execution_status": "applied", "feed_age_seconds": 4.5},
-    ])
-    assert any("stale confirmed transactions" in item for item in errors)
+def test_quality_gate_rejects_missing_processed_feed_dispatch():
+    assert any(
+        "no processed-websocket" in item
+        for item in quality_errors(recovery_report(), [], observer_report())
+    )
+
+
+def test_quality_gate_rejects_failed_processed_feed_transaction():
+    rows = processed_dispatches()
+    rows.append({
+        "source_mode": "processed_websocket",
+        "execution_status": "failed",
+        "feed_age_seconds": 0.5,
+        "processing_feed_age_seconds": 0.6,
+    })
+    assert any(
+        "failed observer application" in item
+        for item in quality_errors(recovery_report(), rows, observer_report())
+    )
+
+
+def test_quality_gate_rejects_stale_source_or_processing_age():
+    rows = processed_dispatches()
+    rows[0]["processing_feed_age_seconds"] = 4.5
+    assert any(
+        "exceeded the freshness limit" in item
+        for item in quality_errors(recovery_report(), rows, observer_report())
+    )
+
+
+def test_quality_gate_rejects_poisoned_or_erroring_observer():
+    report = observer_report()
+    report["processed_feed_errors"] = 1
+    report["observer_poisoned"] = True
+    errors = quality_errors(recovery_report(), processed_dispatches(), report)
+    assert any("callback errors" in item for item in errors)
+    assert any("poisoned" in item for item in errors)
