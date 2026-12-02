@@ -152,6 +152,14 @@ jobs:
         if: always()
         run: python scripts/sniper_four_lane_replay.py --data-dir ./data --out ./report --stake-usd 1.00 --starting-wallet-usd 10.00 --gas-usd 0.0285
 
+      - name: Replay all four lanes on source-feed-fresh websocket transactions
+        if: always()
+        run: |
+          python scripts/sniper_processed_feed_replay.py --data-dir ./data --out ./report \
+            --stake-usd 1.00 --starting-wallet-usd 10.00 --gas-usd 0.0285 \
+            --max-feed-age-seconds 3.0 --entry-delay-ms 300 --take-profit 0.20 \
+            --stop-loss 0.12 --max-hold-ms 30000
+
       - name: Build reserve-based execution and feed calibration
         if: always()
         run: python scripts/sniper_execution_calibration.py --data-dir ./data --out ./report
