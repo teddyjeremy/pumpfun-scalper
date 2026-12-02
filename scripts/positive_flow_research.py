@@ -43,8 +43,22 @@ def rolling_rows(rows, window_seconds, *, min_buyers, max_sell_ratio,
                      if now - float(r.get("observed_at_epoch") or now) <= window_seconds
                      and now >= float(r.get("observed_at_epoch") or now)]
 
-        buyers = sorted({str(wallet) for r in bucket
-                         for wallet in (r.get("buyer_wallets") or []) if wallet})
+        # Some decoded transaction summaries have no buyer_wallets list,
+        # while wallet_buy_sol still carries the per-wallet attribution. Use
+        # both sources so rolling breadth is not understated.
+        buyer_set = set()
+        for r in bucket:
+            buyer_set.update(str(wallet) for wallet in (r.get("buyer_wallets") or []) if wallet)
+            wallet_map = r.get("wallet_buy_sol") or {}
+            if isinstance(wallet_map, dict):
+                buyer_set.update(
+                    str(wallet) for wallet, amount in wallet_map.items()
+                    if wallet and float(amount or 0.0) > 0
+                )
+            first_buyer = r.get("first_buyer_wallet")
+            if first_buyer and float(r.get("buy_sol") or 0.0) > 0:
+                buyer_set.add(str(first_buyer))
+        buyers = sorted(buyer_set)
         buy_sol = sum(float(r.get("buy_sol") or 0.0) for r in bucket)
         sell_sol = sum(float(r.get("sell_sol") or 0.0) for r in bucket)
         net_buy_sol = buy_sol - sell_sol
@@ -89,8 +103,34 @@ def rolling_rows(rows, window_seconds, *, min_buyers, max_sell_ratio,
 
 
 def build_report(data_dir, out_dir):
-    source = read_jsonl(os.path.join(data_dir, "sniper_transactions_sniper.jsonl"))
-    source.sort(key=lambda x: int(x.get("observation_sequence") or 0))
+    source_path = os.path.join(data_dir, "sniper_transactions_sniper.jsonl")
+    if not os.path.isfile(source_path):
+        raise FileNotFoundError(
+            f"Required transaction-summary input is missing: {source_path}"
+        )
+    source = read_jsonl(source_path)
+    if not source:
+        raise RuntimeError(f"Transaction-summary input is empty or unreadable: {source_path}")
+    required = {"mint", "observed_at_epoch", "final_price_sol", "final_virtual_sol_reserves_raw"}
+    missing = sorted(required - set().union(*(row.keys() for row in source)))
+    if missing:
+        raise RuntimeError(
+            "Transaction-summary schema is missing required fields: " + ", ".join(missing)
+        )
+    valid_rows = [
+        row for row in source
+        if row.get("mint") and row.get("observed_at_epoch") is not None
+        and row.get("final_price_sol") is not None
+        and row.get("final_virtual_sol_reserves_raw") is not None
+    ]
+    if not valid_rows:
+        raise RuntimeError(
+            "Transaction-summary input contains no rows with mint, observed time, "
+            "price and virtual SOL reserve data."
+        )
+    source = valid_rows
+    source.sort(key=lambda x: (float(x.get("observed_at_epoch") or 0.0),
+                               int(x.get("observation_sequence") or 0)))
     results = []
     best_details = {}
     grid = itertools.product(WINDOWS, MIN_BUYERS, MAX_SELL_RATIOS,
