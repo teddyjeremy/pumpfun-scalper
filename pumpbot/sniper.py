@@ -1081,7 +1081,18 @@ class Sniper:
         def on_feed_events(events, signature, slot, received_at, source_endpoint=""):
             # Enqueue canonical recovery first so paper strategy work can never
             # delay the recovery pipeline.
-            recovery.enqueue(events, signature, slot, received_at, source_endpoint)
+            try:
+                recovery.enqueue(events, signature, slot, received_at, source_endpoint)
+            except Exception as exc:
+                self.j.write("sniper_recovery_enqueue_errors", {
+                    "signature": str(signature or ""), "slot": slot,
+                    "source_endpoint": source_endpoint or "",
+                    "error_type": type(exc).__name__, "error": str(exc),
+                })
+                self.j.log(
+                    f"canonical recovery enqueue failed for {signature}: "
+                    f"{type(exc).__name__}: {exc}"
+                )
             if self.four_lane_observer.poisoned:
                 return
             try:
