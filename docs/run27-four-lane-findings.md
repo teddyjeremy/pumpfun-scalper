@@ -6,7 +6,8 @@ Source: GitHub Actions run 46882242576, paper-only artifact. SOL/USD snapshot: $
 
 - The confirmed/recovered observer evaluated only 48 transaction summaries out of 7,781 captured summaries. Its decisions were therefore not representative of every timely processed-feed opportunity.
 - The artifact preserved original processed-websocket receive times. The freshness audit found 598 transaction signatures with a recorded source-feed age within three seconds; 4,746 were stale and 2,437 lacked a usable processed-feed timestamp.
-- The first causal processed-feed replay evaluated all 598 fresh signatures. Under the original four adapters, only Lane A entered: two closed trades, one win and one loss, net approximately +$0.1257 after the configured virtual execution costs. B, C and D did not enter.
+- The causal processed-feed replay evaluated all 598 fresh signatures. Within the shared 30-second launch window there were 432 transaction summaries across 22 mints. Lane A produced three raw rolling-flow signals; portfolio occupancy and its per-mint cooldown reduced these to two closed trades (one win, one loss), net approximately +$0.1257 after virtual execution costs.
+- B and D had zero summaries meeting their same-transaction requirement of at least two buyers, at least 0.5 SOL of buys and positive net flow. Lane C had zero timely one-buyer seed summaries meeting its 0.5 SOL seed threshold, so it never reached confirmation. The no-entry result is therefore explained by unmet strategy gates, not by an adapter crash.
 - Two trades from one session are not evidence of a durable edge. The result is a diagnostic, not a profitability claim.
 
 ## Execution-model defect corrected
@@ -39,7 +40,7 @@ The estimated gross execution-cost hurdle in the microstructure report was appro
 - Four-lane paper decisions now consume fresh processed-websocket notifications immediately; canonical confirmed-block recovery continues independently for integrity, tape capture and research.
 - The fast path uses the source-feed timestamp for freshness, the actual callback processing clock for order timing, a monotonic slot/receive guard, and fail-closed handling of stale or out-of-order events.
 - The shared 30-second launch entry window is preserved.
-- Lane C can stage a one-buyer seed (at least 0.5 SOL), but still requires a later-slot confirmation with at least two buyers, at least 0.5 SOL positive flow and at least 5% confirmation movement. Unconfirmed seeds expire on timer.
+- Lane C can stage a one-buyer seed (at least 0.5 SOL), but still requires a later-slot confirmation with at least two buyers, at least 0.5 SOL positive flow and at least 5% confirmation movement. Unconfirmed seeds expire on timer. Run 27 produced no timely seed candidates, so this remains experimental.
 - The offline processed-feed replay is retained so future artifacts can compare the live fast-path dispatch with a reproducible counterfactual.
 
 ## Remaining validation
