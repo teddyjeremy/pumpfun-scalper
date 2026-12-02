@@ -18,6 +18,7 @@ import json
 import os
 import sys
 from collections import defaultdict
+from types import SimpleNamespace
 from typing import Any
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -27,6 +28,7 @@ if _REPO_ROOT not in sys.path:
 from pumpbot.four_lane_adapters import make_default_adapters
 from pumpbot.four_lane_paper_observer import FourLanePaperObserver
 from pumpbot.live_exec_sim import VirtualWallet
+from pumpbot.transaction_intel import build_transaction_summaries
 
 
 def read_jsonl(path: str) -> list[dict]:
@@ -189,6 +191,109 @@ def signal_diagnostics(candidates: list[dict], entry_window_seconds: int = 30) -
     }
 
 
+def load_processed_event_candidates(
+    data_dir: str,
+    max_feed_age_seconds: float,
+) -> tuple[list[dict], dict[str, int], list[float]]:
+    """Rebuild candidates from the exact event payloads used by the production fast path."""
+    event_path = os.path.join(data_dir, "sniper_processed_events_sniper.jsonl")
+    event_rows = read_jsonl(event_path)
+    if not event_rows:
+        return [], {}, []
+
+    launches = {}
+    for row in read_jsonl(os.path.join(data_dir, "sniper_launches_sniper.jsonl")):
+        mint = row.get("mint")
+        if not mint:
+            continue
+        launches[str(mint)] = SimpleNamespace(
+            mint=str(mint),
+            created_at=int(row.get("created_at") or 0),
+            creator=row.get("creator"),
+            symbol=row.get("symbol") or str(mint)[:8],
+            name=row.get("name") or "",
+            create_signature=row.get("create_signature") or "",
+            quote_mint=row.get("quote_mint") or "SOL",
+            is_mayhem_mode=bool(row.get("is_mayhem_mode")),
+            is_cashback_enabled=bool(row.get("is_cashback_enabled")),
+        )
+
+    candidates = []
+    skipped: dict[str, int] = defaultdict(int)
+    feed_ages = []
+    seen_signatures = set()
+    for sequence, row in enumerate(event_rows):
+        signature = str(row.get("signature") or "")
+        slot = int(row.get("slot") or 0)
+        source_received_at = row.get("source_received_at_epoch")
+        decision_received_ms = int(row.get("decision_received_ms") or 0)
+        source_age = row.get("source_feed_age_seconds")
+        processing_age = row.get("processing_feed_age_seconds")
+        if not signature or not slot or not decision_received_ms:
+            skipped["invalid_processed_event_record"] += 1
+            continue
+        if signature in seen_signatures:
+            skipped["duplicate_processed_event_signature"] += 1
+            continue
+        seen_signatures.add(signature)
+        if not isinstance(source_received_at, (int, float)):
+            skipped["missing_source_receive_timestamp"] += 1
+            continue
+        if source_age is not None and (
+            not isinstance(source_age, (int, float))
+            or not -2.0 <= float(source_age) <= max_feed_age_seconds
+        ):
+            skipped["stale_source_feed_event"] += 1
+            continue
+        if processing_age is not None and (
+            not isinstance(processing_age, (int, float))
+            or not -2.0 <= float(processing_age) <= max_feed_age_seconds
+        ):
+            skipped["stale_processing_feed_event"] += 1
+            continue
+
+        eligible_mints = set(str(mint) for mint in row.get("eligible_mints", []))
+        eligible_launches = {
+            mint: launch for mint, launch in launches.items()
+            if mint in eligible_mints
+        }
+        events = []
+        for item in row.get("events") or []:
+            if not isinstance(item, dict) or not isinstance(item.get("event"), dict):
+                continue
+            kind = str(item.get("kind") or "")
+            if kind:
+                events.append((kind, item["event"]))
+        summaries = build_transaction_summaries(events, eligible_launches, signature, slot)
+        received_ms = decision_received_ms
+        for summary in summaries:
+            summary["received_ms"] = received_ms
+            summary["slot"] = slot
+            summary["feed_latency_seconds"] = source_age
+            summary["feed_received_at_epoch"] = float(source_received_at)
+            summary["observation_sequence"] = sequence
+        age_for_metrics = float(source_age) if isinstance(source_age, (int, float)) else 0.0
+        if source_age is not None:
+            feed_ages.append(age_for_metrics)
+        candidates.append({
+            "signature": signature,
+            "rows": summaries,
+            "received_at": received_ms / 1000.0,
+            "received_ms": received_ms,
+            "source_received_at": float(source_received_at),
+            "source_received_ms": int(row.get("source_received_ms") or source_received_at * 1000),
+            "slot": slot,
+            "events": events,
+            "max_feed_age_seconds": age_for_metrics,
+            "processing_feed_age_seconds": processing_age,
+            "observation_sequence": sequence,
+        })
+    candidates.sort(key=lambda item: (
+        item["received_ms"], item["observation_sequence"], item["signature"]
+    ))
+    return candidates, dict(skipped), feed_ages
+
+
 def replay(
     data_dir: str,
     out_dir: str,
@@ -209,56 +314,69 @@ def replay(
     if max_feed_age_seconds <= 0 or entry_delay_ms < 1 or max_hold_ms < 1:
         raise ValueError("freshness, entry delay and max hold must be positive")
 
-    summaries_by_signature: dict[str, list[dict]] = defaultdict(list)
-    for row in read_jsonl(os.path.join(data_dir, "sniper_transactions_sniper.jsonl")):
-        signature = row.get("signature")
-        if signature:
-            summaries_by_signature[str(signature)].append(row)
+    processed_event_path = os.path.join(data_dir, "sniper_processed_events_sniper.jsonl")
+    processed_event_rows = read_jsonl(processed_event_path)
+    if processed_event_rows:
+        candidates, skipped, feed_ages = load_processed_event_candidates(
+            data_dir, max_feed_age_seconds
+        )
+        event_payload_source = "persisted processed websocket event payloads"
+        signal_clock = "actual callback processing timestamp"
+    else:
+        summaries_by_signature: dict[str, list[dict]] = defaultdict(list)
+        for row in read_jsonl(os.path.join(data_dir, "sniper_transactions_sniper.jsonl")):
+            signature = row.get("signature")
+            if signature:
+                summaries_by_signature[str(signature)].append(row)
 
-    events_by_signature: dict[str, list[tuple[int, str, dict]]] = defaultdict(list)
-    for row in read_jsonl(os.path.join(data_dir, "sniper_canonical_events_sniper.jsonl")):
-        signature = row.get("signature")
-        payload = row.get("payload")
-        if signature and isinstance(payload, dict):
-            events_by_signature[str(signature)].append((
-                int(row.get("event_index") or 0),
-                str(row.get("event_type") or ""),
-                payload,
-            ))
+        events_by_signature: dict[str, list[tuple[int, str, dict]]] = defaultdict(list)
+        for row in read_jsonl(os.path.join(data_dir, "sniper_canonical_events_sniper.jsonl")):
+            signature = row.get("signature")
+            payload = row.get("payload")
+            if signature and isinstance(payload, dict):
+                events_by_signature[str(signature)].append((
+                    int(row.get("event_index") or 0),
+                    str(row.get("event_type") or ""),
+                    payload,
+                ))
 
-    candidates = []
-    skipped: dict[str, int] = defaultdict(int)
-    feed_ages = []
-    for signature, rows in summaries_by_signature.items():
-        ages = [r.get("feed_latency_seconds") for r in rows]
-        received = [r.get("feed_received_at_epoch") for r in rows]
-        if any(not isinstance(x, (int, float)) for x in ages + received):
-            skipped["missing_processed_feed_timestamp"] += 1
-            continue
-        age = max(float(x) for x in ages)
-        if age < -2.0 or age > max_feed_age_seconds:
-            skipped["stale_or_future_processed_feed"] += 1
-            continue
-        received_at = max(float(x) for x in received)
-        slots = {int(r.get("slot") or 0) for r in rows}
-        if len(slots) != 1 or next(iter(slots)) <= 0:
-            skipped["invalid_or_conflicting_slot"] += 1
-            continue
-        slot = next(iter(slots))
-        raw_events = events_by_signature.get(signature, [])
-        if not raw_events:
-            skipped["missing_canonical_event_payload"] += 1
-            continue
-        candidates.append({
-            "signature": signature,
-            "rows": rows,
-            "received_at": received_at,
-            "received_ms": int(received_at * 1000),
-            "slot": slot,
-            "events": [(kind, payload) for _, kind, payload in sorted(raw_events)],
-            "max_feed_age_seconds": age,
-            "observation_sequence": min(int(r.get("observation_sequence") or 0) for r in rows),
-        })
+        candidates = []
+        skipped: dict[str, int] = defaultdict(int)
+        feed_ages = []
+        for signature, rows in summaries_by_signature.items():
+            ages = [r.get("feed_latency_seconds") for r in rows]
+            received = [r.get("feed_received_at_epoch") for r in rows]
+            if any(not isinstance(x, (int, float)) for x in ages + received):
+                skipped["missing_processed_feed_timestamp"] += 1
+                continue
+            age = max(float(x) for x in ages)
+            if age < -2.0 or age > max_feed_age_seconds:
+                skipped["stale_or_future_processed_feed"] += 1
+                continue
+            received_at = max(float(x) for x in received)
+            slots = {int(r.get("slot") or 0) for r in rows}
+            if len(slots) != 1 or next(iter(slots)) <= 0:
+                skipped["invalid_or_conflicting_slot"] += 1
+                continue
+            slot = next(iter(slots))
+            raw_events = events_by_signature.get(signature, [])
+            if not raw_events:
+                skipped["missing_canonical_event_payload"] += 1
+                continue
+            candidates.append({
+                "signature": signature,
+                "rows": rows,
+                "received_at": received_at,
+                "received_ms": int(received_at * 1000),
+                "source_received_at": received_at,
+                "source_received_ms": int(received_at * 1000),
+                "slot": slot,
+                "events": [(kind, payload) for _, kind, payload in sorted(raw_events)],
+                "max_feed_age_seconds": age,
+                "observation_sequence": min(int(r.get("observation_sequence") or 0) for r in rows),
+            })
+        event_payload_source = "canonical confirmed-block event artifact joined by signature"
+        signal_clock = "original processed websocket receive timestamp"
 
     # Preserve actual websocket arrival order. Never sort old notifications
     # into canonical slot order because that would introduce look-ahead.
@@ -361,8 +479,8 @@ def replay(
         "signal_diagnostics": signal_diagnostics(candidates, entry_window_seconds=30),
         "paper_only": True,
         "replay_model": "causal four-lane replay over source-feed-fresh websocket-observed transactions",
-        "signal_clock": "original processed websocket receive timestamp",
-        "event_payload_source": "canonical confirmed-block event artifact, joined by signature",
+        "signal_clock": signal_clock,
+        "event_payload_source": event_payload_source,
         "sol_usd": sol_usd,
         "stake_usd": stake_usd,
         "starting_wallet_usd_per_lane": starting_wallet_usd,
@@ -382,8 +500,8 @@ def replay(
         "skipped": dict(skipped),
         "lanes": lanes,
         "limitations": [
-            "Offline counterfactual using original websocket receive timestamps; production processed-feed dispatch is logged separately in sniper_four_lane_dispatch.",
-            "Canonical event payloads are paired with original websocket receive timestamps. The replay uses source receive time as its decision clock and may be slightly optimistic versus actual callback processing time.",
+            "When the processed-event journal exists, the replay uses the exact payloads and decision timestamps used by the production fast path.",
+            "Legacy artifacts without the processed-event journal fall back to canonical event payloads joined by signature and use original websocket receive timestamps; this can be slightly optimistic versus actual callback processing time.",
             "Transactions missing an original websocket receive timestamp or exceeding the freshness limit are excluded, never backdated.",
             "Out-of-order lower-slot notifications are skipped rather than reordered into the past.",
             "Virtual reserve fills do not model leader inclusion, priority-fee bidding, RPC submission failures or guaranteed execution.",
