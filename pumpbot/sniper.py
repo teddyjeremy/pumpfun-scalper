@@ -49,6 +49,9 @@ V3_MAX_ENTRY_AGE_SECONDS = int(os.environ.get("SNIPER_V3_MAX_ENTRY_AGE_SECONDS",
 MAX_FEED_AGE_SECONDS = float(os.environ.get("SNIPER_MAX_FEED_AGE_SECONDS", "3.0"))
 if MAX_FEED_AGE_SECONDS <= 0:
     raise ValueError("SNIPER_MAX_FEED_AGE_SECONDS must be positive")
+ENTRY_WINDOW_SECONDS = float(os.environ.get("SNIPER_ENTRY_WINDOW_SECONDS", "30"))
+if not 0 < ENTRY_WINDOW_SECONDS <= 600:
+    raise ValueError("SNIPER_ENTRY_WINDOW_SECONDS must be between 0 and 600")
 
 
 @dataclass
@@ -102,7 +105,10 @@ class Sniper:
             lane: VirtualWallet(lane, FOUR_LANE_START_WALLET_SOL, gas_quote=four_lane_gas_sol)
             for lane in "ABCD"
         }
-        self.four_lane_observer = FourLanePaperObserver(four_adapters, four_wallets)
+        self.four_lane_observer = FourLanePaperObserver(
+            four_adapters, four_wallets, entry_window_seconds=ENTRY_WINDOW_SECONDS
+        )
+        self.j.log(f"Four-lane sniper entry window: first {ENTRY_WINDOW_SECONDS:.1f}s after launch")
         self.audit_issue_events = 0
         self.stale_transaction_skips = 0
         self.launches: dict[str, Launch] = {}
