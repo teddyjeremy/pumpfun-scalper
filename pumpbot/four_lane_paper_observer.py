@@ -278,7 +278,8 @@ class FourLanePaperObserver:
                 "adapters": {k: self._adapter_snapshot(self.adapters[k]) for k in self.REQUIRED_LANES}}
 
     @classmethod
-    def from_snapshot(cls, state, adapters: dict[str, Adapter]):
+    def from_snapshot(cls, state, adapters: dict[str, Adapter],
+                      entry_window_seconds: float | None = None):
         expected_v1 = {"schema_version", "sequence", "last_slot", "last_received_ms", "coordinator"}
         expected_v2 = expected_v1 | {"poisoned", "poison_reason"}
         expected_v3 = expected_v2 | {"adapters"}
@@ -294,9 +295,13 @@ class FourLanePaperObserver:
         if set(state) != expected:
             raise ValueError("invalid observer snapshot fields")
         coordinator = ForwardPaperExecutionCoordinator.from_snapshot(state["coordinator"])
+        saved_window = state.get("entry_window_seconds") if version >= 4 else entry_window_seconds
+        if entry_window_seconds is not None and version >= 4:
+            if saved_window is None or abs(float(saved_window) - float(entry_window_seconds)) > 1e-9:
+                raise ValueError("observer checkpoint entry window does not match runtime configuration")
         obj = cls(
             adapters, coordinator.wallets,
-            entry_window_seconds=state.get("entry_window_seconds") if version >= 4 else None,
+            entry_window_seconds=saved_window,
         )
         for name in ("sequence", "last_slot", "last_received_ms"):
             value = state[name]
