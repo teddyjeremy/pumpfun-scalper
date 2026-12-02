@@ -580,3 +580,56 @@ def test_lane_a_two_buyers_enters_at_8_to_15pct_momentum():
     early = {**second, "mint": "TOO_EARLY", "final_price_sol": 1.05e-8}
     assert early_lane(early_first) is None
     assert early_lane(early) is None
+
+
+
+def test_buy_fill_reconciles_actual_curve_tokens_and_cost_for_executable_exits():
+    from pumpbot.four_lane_adapters import make_default_adapters
+
+    adapters = make_default_adapters(
+        stake=0.01, delay_ms=1, min_buyers=2, min_buy_sol=0.5, gas_quote=0.0001
+    )
+    wallets = {lane: VirtualWallet(lane, 10, gas_quote=0.0001) for lane in "ABCD"}
+    observer = FourLanePaperObserver(adapters, wallets)
+    signal = {
+        "mint": "M", "signature": "signal", "received_ms": 1000, "slot": 1,
+        "buyer_count": 2, "buyer_wallets": ["w1", "w2"], "first_buyer_wallet": "w1",
+        "buy_sol": 1.0, "net_buy_sol": 1.0, "creator_sell": False,
+        "final_price_sol": 1e-8,
+    }
+    signal_event = [("trade", {
+        "mint": "M", "quote_reserves": 100_000_000_000,
+        "token_reserves": 1_000_000_000, "fee_bps": 100,
+    })]
+    first = observer.process_transaction(signal, signal_event, "signal", 1, 1000)
+    assert any(intent["lane"] == "B" for intent in first["submitted"])
+
+    followup = {
+        **signal, "signature": "followup", "received_ms": 1002, "slot": 2,
+        "buyer_count": 1, "buyer_wallets": ["w1"], "buy_sol": 0.01,
+        "net_buy_sol": 0.01,
+        "final_virtual_sol_reserves_raw": 110_000_000_000,
+        "final_virtual_token_reserves_raw": 1_000_000_000,
+        "fee_bps": 0, "creator_fee_bps": 0,
+    }
+    followup_event = [("trade", {
+        "mint": "M", "quote_reserves": 110_000_000_000,
+        "token_reserves": 1_000_000_000, "fee_bps": 0,
+    })]
+    observer.process_transaction(followup, followup_event, "followup", 2, 1002)
+
+    entry = observer.adapters["B"].entries["M"]
+    assert entry["tokens"] > 0
+    assert entry["cost_quote"] == pytest.approx(0.0101)
+
+
+def test_adapter_checkpoint_restores_gas_quote_used_by_executable_exit_estimator():
+    from pumpbot.four_lane_adapters import make_default_adapters
+
+    adapters = make_default_adapters(gas_quote=0.000123)
+    observer = make_observer(adapters)
+    restored = FourLanePaperObserver.from_snapshot(observer.snapshot(), make_default_adapters())
+    assert restored.adapters["A"].gas_quote == pytest.approx(0.000123)
+    assert restored.adapters["B"].gas_quote == pytest.approx(0.000123)
+    assert restored.adapters["C"].gas_quote == pytest.approx(0.000123)
+    assert restored.adapters["D"].gas_quote == pytest.approx(0.000123)
