@@ -459,6 +459,9 @@ def test_lane_d_locks_all_buyers_from_a_losing_signal_and_blocks_reentry():
         "mint": "M1", "signature": "s2", "received_ms": 1011,
         "buyer_count": 0, "buy_sol": 0.0, "net_buy_sol": 0.0,
         "creator_sell": False, "final_price_sol": entry_price * 0.5,
+        "final_virtual_sol_reserves_raw": 1_000_000_000,
+        "final_virtual_token_reserves_raw": t,
+        "fee_bps": 0, "creator_fee_bps": 0,
     }
     result = observer.process_transaction(confirm, [buy_event], "s2", 2, 1011)
     assert result["submitted"][0]["side"] == "sell"
@@ -521,6 +524,9 @@ def test_adapter_does_not_resubmit_exit_while_sell_order_is_pending():
         "mint": "M", "signature": "s3", "received_ms": 1022,
         "buyer_count": 0, "buy_sol": 0.0, "net_buy_sol": 0.0,
         "creator_sell": False, "final_price_sol": entry_price * 1.25,
+        "final_virtual_sol_reserves_raw": 40_000_000_000,
+        "final_virtual_token_reserves_raw": t,
+        "fee_bps": 0, "creator_fee_bps": 0,
     }
     third = observer.process_transaction(take_profit, [], "s3", 3, 1022)
     assert len(third["submitted"]) == 1
