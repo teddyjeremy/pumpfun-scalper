@@ -332,16 +332,39 @@ def test_lane_a_rolling_cooldown_is_recorded_only_after_confirmed_sell_fill():
     assert adapter.pending["M"]["last_trade_ms"] == 105
 
 
-def test_lane_c_missing_intra_transaction_move_fails_closed():
+def test_lane_c_confirms_cross_transaction_price_move_without_intra_move():
     from pumpbot.four_lane_adapters import LaneCAdapter
-    lane = LaneCAdapter(stake=1.0, delay_ms=10)
-    signal = {"mint":"M", "signature":"s1", "received_ms":100, "buyer_count":2,
-              "buy_sol":1.0, "net_buy_sol":0.8, "creator_sell":False,
-              "final_price_sol":1e-8, "intra_transaction_price_move":0.06}
-    confirm_missing_move = {**signal, "signature":"s2", "received_ms":200,
-                            "intra_transaction_price_move":None}
+    lane = LaneCAdapter(stake=1.0, delay_ms=10, confirm_ms=1000)
+    signal = {"mint":"M", "signature":"s1", "received_ms":100, "slot":10,
+              "buyer_count":2, "buy_sol":1.0, "net_buy_sol":0.8,
+              "creator_sell":False, "final_price_sol":1e-8,
+              "intra_transaction_price_move":0.0}
+    same_slot = {**signal, "signature":"s2", "received_ms":200,
+                 "final_price_sol":1.06e-8, "intra_transaction_price_move":None}
+    later_slot = {**same_slot, "signature":"s3", "received_ms":300, "slot":11}
+
     assert lane(signal) is None
-    assert lane(confirm_missing_move) is None
+    # Same-slot transactions cannot confirm an entry.
+    assert lane(same_slot) is None
+    # A later transaction confirms against the original signal price.
+    intents = list(lane(later_slot) or [])
+    assert len(intents) == 1
+    assert intents[0].lane == "C"
+    assert intents[0].side == "buy"
+    assert intents[0].trigger == "high_conviction_confirm"
+    assert lane.entries["M"]["entry_price"] == 1.06e-8
+
+
+def test_lane_c_rejects_cross_transaction_move_below_confirmation_threshold():
+    from pumpbot.four_lane_adapters import LaneCAdapter
+    lane = LaneCAdapter(stake=1.0, delay_ms=10, confirm_ms=1000, min_move=0.05)
+    signal = {"mint":"M", "signature":"s1", "received_ms":100, "slot":10,
+              "buyer_count":2, "buy_sol":1.0, "net_buy_sol":0.8,
+              "creator_sell":False, "final_price_sol":1e-8}
+    confirm = {**signal, "signature":"s2", "received_ms":300, "slot":11,
+               "final_price_sol":1.04e-8, "intra_transaction_price_move":None}
+    assert lane(signal) is None
+    assert lane(confirm) is None
     assert "M" in lane.pending
 
 

@@ -34,11 +34,14 @@ class ForwardSlotRecovery:
         retry_base_seconds: float = 0.25,
         ledger_path: str | None = None,
         coverage_path: str | None = None,
+        max_auto_reconcile_slots: int = 1000,
     ):
         if (max_pending_slots < 1 or retained_signatures < 1 or retained_slots < 1
                 or max_fetch_attempts < 1 or retry_base_seconds < 0
                 or isinstance(max_fetch_concurrency, bool)
-                or not isinstance(max_fetch_concurrency, int) or max_fetch_concurrency < 1):
+                or not isinstance(max_fetch_concurrency, int) or max_fetch_concurrency < 1
+                or isinstance(max_auto_reconcile_slots, bool)
+                or not isinstance(max_auto_reconcile_slots, int) or max_auto_reconcile_slots < 1):
             raise ValueError("recovery bounds and retry settings must be valid")
         if fetcher is None:
             from .slot_order import fetch_confirmed_block
@@ -90,7 +93,17 @@ class ForwardSlotRecovery:
         self._reconnect_gap_starts: dict[str, int] = {}
         self._auto_reconcile_tasks: set[asyncio.Task] = set()
         self._auto_reconcile_ranges: set[tuple[int, int]] = set()
-        self._failed_auto_reconcile_ranges: set[tuple[int, int]] = set(self.coverage.failed_ranges if self.coverage else ())
+        self.max_auto_reconcile_slots = max_auto_reconcile_slots
+        persisted_failed_ranges = set(self.coverage.failed_ranges if self.coverage else ())
+        # Large historical gaps remain visible to the quality gate, but must not
+        # become a chronological barrier that starves newly arriving live slots.
+        self.nonblocking_gap_ranges: set[tuple[int, int]] = {
+            item for item in persisted_failed_ranges
+            if item[1] - item[0] + 1 > self.max_auto_reconcile_slots
+        }
+        self._failed_auto_reconcile_ranges: set[tuple[int, int]] = (
+            persisted_failed_ranges - self.nonblocking_gap_ranges
+        )
         self.auto_reconcile_max_range = 1000
 
     def _emit(self, status: str, **fields):
@@ -122,13 +135,27 @@ class ForwardSlotRecovery:
                 continue
             if slot > gap_start_slot + 1:
                 gap_start, gap_end = gap_start_slot + 1, slot - 1
-                while gap_start <= gap_end:
-                    chunk_end = min(gap_end, gap_start + self.auto_reconcile_max_range - 1)
-                    self._schedule_auto_reconcile(gap_start, chunk_end)
-                    gap_start = chunk_end + 1
-                self._emit("websocket_reconnect_gap_scheduled", endpoint=endpoint,
-                           start_slot=gap_start_slot + 1, end_slot=slot - 1,
-                           observed_resume_slot=slot)
+                gap_size = gap_end - gap_start + 1
+                if gap_size > self.max_auto_reconcile_slots:
+                    gap = (gap_start, gap_end)
+                    self.nonblocking_gap_ranges.add(gap)
+                    if self.coverage:
+                        self.coverage.add_failed_range(*gap)
+                    self._emit(
+                        "websocket_reconnect_gap_deferred", endpoint=endpoint,
+                        start_slot=gap_start, end_slot=gap_end, gap_slots=gap_size,
+                        max_auto_reconcile_slots=self.max_auto_reconcile_slots,
+                        observed_resume_slot=slot,
+                        action="record_incomplete_gap_without_blocking_live_dispatch",
+                    )
+                else:
+                    while gap_start <= gap_end:
+                        chunk_end = min(gap_end, gap_start + self.auto_reconcile_max_range - 1)
+                        self._schedule_auto_reconcile(gap_start, chunk_end)
+                        gap_start = chunk_end + 1
+                    self._emit("websocket_reconnect_gap_scheduled", endpoint=endpoint,
+                               start_slot=gap_start_slot + 1, end_slot=slot - 1,
+                               observed_resume_slot=slot)
             else:
                 self._emit("websocket_reconnect_without_missing_slots", endpoint=endpoint,
                            last_observed_slot=gap_start_slot, resumed_slot=slot)
@@ -552,6 +579,8 @@ class ForwardSlotRecovery:
             "overflow_backlog": sorted(self.overflow_backlog),
             "automatic_reconciliation_pending": sorted(self._auto_reconcile_ranges),
             "failed_reconciliation_ranges": sorted(self._failed_auto_reconcile_ranges),
+            "nonblocking_gap_ranges": [list(item) for item in sorted(self.nonblocking_gap_ranges)],
+            "max_auto_reconcile_slots": self.max_auto_reconcile_slots,
             "drain_timed_out": bool(drain_timed_out),
             "shutdown_interrupted": bool(interrupted),
         }

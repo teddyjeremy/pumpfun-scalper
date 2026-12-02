@@ -34,6 +34,11 @@ def quality_errors(recovery: dict, dispatch_rows: list[dict] | None = None) -> l
         errors.append(f"{len(recovery['overflow_backlog'])} slots remain in the deferred backlog")
     if recovery.get("failed_reconciliation_ranges"):
         errors.append("one or more confirmed-slot gap-reconciliation ranges failed")
+    nonblocking_gaps = recovery.get("nonblocking_gap_ranges") or []
+    if nonblocking_gaps:
+        errors.append(
+            f"{len(nonblocking_gaps)} large websocket reconnect gaps were left nonblocking; historical capture is incomplete"
+        )
     if recovery.get("automatic_reconciliation_pending"):
         errors.append("automatic confirmed-slot gap reconciliation is still pending")
     if recovery.get("pending_slots"):

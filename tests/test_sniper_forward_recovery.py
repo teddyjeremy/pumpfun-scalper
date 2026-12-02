@@ -578,3 +578,42 @@ def test_deferred_backlog_refills_queue_for_parallel_prefetch():
 
     asyncio.run(scenario())
     assert max_active > 1
+
+
+
+def test_large_reconnect_gap_is_nonblocking_persisted_and_quality_gated(tmp_path):
+    from pumpbot.forward_recovery import ForwardSlotRecovery
+    from scripts.sniper_run_quality_gate import quality_errors
+
+    coverage_path = str(tmp_path / "coverage.json")
+    make = lambda: ForwardSlotRecovery(
+        "test-key", lambda *args: None,
+        fetcher=lambda *args, **kwargs: {"transactions": []},
+        max_pending_slots=8,
+        max_auto_reconcile_slots=10,
+        coverage_path=coverage_path,
+    )
+    coordinator = make()
+    coordinator.note_feed_reconnect("provider", 100)
+    coordinator.enqueue([], "sig-resume", 1000, 1.0, "provider")
+
+    # The 899-slot historical outage is recorded, not inserted ahead of the
+    # newly resumed live slot in the canonical dispatch queue.
+    assert coordinator.queue.get_nowait() == 1000
+    assert coordinator.nonblocking_gap_ranges == {(101, 999)}
+    assert coordinator._failed_auto_reconcile_ranges == set()
+    assert coordinator.coverage.failed_ranges == {(101, 999)}
+
+    restored = make()
+    assert restored.nonblocking_gap_ranges == {(101, 999)}
+    assert restored._failed_auto_reconcile_ranges == set()
+    report = restored.shutdown_report(drain_timed_out=False)
+    assert report["nonblocking_gap_ranges"] == [[101, 999]]
+
+    errors = quality_errors({
+        "drain_timed_out": False,
+        "highest_notified_slot": 1000,
+        "last_recovered_slot": 1000,
+        "nonblocking_gap_ranges": report["nonblocking_gap_ranges"],
+    })
+    assert any("large websocket reconnect gaps" in error for error in errors)

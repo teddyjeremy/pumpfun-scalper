@@ -921,6 +921,7 @@ class Sniper:
             api_key, self.on_events, telemetry=feed_telemetry,
             max_pending_slots=int(os.environ.get("SNIPER_RECOVERY_MAX_PENDING_SLOTS", "8192")),
             max_fetch_concurrency=int(os.environ.get("SNIPER_RECOVERY_FETCH_CONCURRENCY", "16")),
+            max_auto_reconcile_slots=int(os.environ.get("SNIPER_RECOVERY_MAX_AUTO_RECONCILE_SLOTS", "1000")),
             retained_signatures=int(os.environ.get("SNIPER_RECOVERY_RETAINED_SIGNATURES", "500000")),
             retained_slots=int(os.environ.get("SNIPER_RECOVERY_RETAINED_SLOTS", "100000")),
             ledger_path=os.path.join(self.cfg.data_dir, 'sniper_dispatch_ledger.json'),
