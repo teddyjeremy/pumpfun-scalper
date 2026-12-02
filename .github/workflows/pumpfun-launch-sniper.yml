@@ -232,6 +232,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Enforce complete and actionable paper capture
+      - name: Enforce processed-feed paper integrity (canonical recovery audit warnings)
         if: always()
         run: python scripts/sniper_run_quality_gate.py --data-dir ./data
