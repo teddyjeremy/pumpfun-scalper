@@ -583,7 +583,7 @@ def test_deferred_backlog_refills_queue_for_parallel_prefetch():
 
 def test_large_reconnect_gap_is_nonblocking_persisted_and_quality_gated(tmp_path):
     from pumpbot.forward_recovery import ForwardSlotRecovery
-    from scripts.sniper_run_quality_gate import quality_errors
+    from scripts.sniper_run_quality_gate import quality_warnings
 
     coverage_path = str(tmp_path / "coverage.json")
     make = lambda: ForwardSlotRecovery(
@@ -610,10 +610,10 @@ def test_large_reconnect_gap_is_nonblocking_persisted_and_quality_gated(tmp_path
     report = restored.shutdown_report(drain_timed_out=False)
     assert report["nonblocking_gap_ranges"] == [[101, 999]]
 
-    errors = quality_errors({
+    warnings = quality_warnings({
         "drain_timed_out": False,
         "highest_notified_slot": 1000,
         "last_recovered_slot": 1000,
         "nonblocking_gap_ranges": report["nonblocking_gap_ranges"],
     })
-    assert any("large websocket reconnect gaps" in error for error in errors)
+    assert any("large websocket reconnect gaps" in warning for warning in warnings)
