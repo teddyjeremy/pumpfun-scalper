@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - pumpbot/four_lane_paper_observer.py
+      - pumpbot/live_exec_sim.py
+      - pumpbot/forward_paper_exec.py
       - pumpbot/sniper.py
       - scripts/sniper_four_lane_replay.py
       - .github/workflows/sniper-four-lane-replay.yml
@@ -53,7 +55,7 @@ jobs:
           test -s ./source/data/sniper_transactions_sniper.jsonl
           test -s ./source/data/sniper_canonical_events_sniper.jsonl
           test -s ./source/data/sniper_four_lane_dispatch_sniper.jsonl
-      - name: Replay all four lanes with production rules
+      - name: Replay four lanes over actual confirmed dispatches
         env:
           SNIPER_ENTRY_WINDOW_SECONDS: "30"
           SNIPER_TAKE_PROFIT: "0.20"
@@ -62,12 +64,25 @@ jobs:
         run: |
           python -m scripts.sniper_four_lane_replay \
             --data-dir ./source/data \
-            --out ./source/report
-      - name: Upload corrected four-lane replay
+            --out ./source/report/actionable_dispatch \
+            --source-mode actionable_dispatch
+      - name: Counterfactual replay at original WebSocket arrival times
+        env:
+          SNIPER_ENTRY_WINDOW_SECONDS: "30"
+          SNIPER_TAKE_PROFIT: "0.20"
+          SNIPER_STOP_LOSS: "0.12"
+          SNIPER_MAX_HOLD_SECONDS: "30"
+        run: |
+          python -m scripts.sniper_four_lane_replay \
+            --data-dir ./source/data \
+            --out ./source/report/websocket_arrival \
+            --source-mode websocket_arrival \
+            --max-feed-age-seconds 3
+      - name: Upload both four-lane replays
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: sniper-four-lane-replay-${{ github.event.inputs.source_run_id || '46882242576' }}
-          path: ./source/report/four_lane_forward_replay.json
+          path: ./source/report/
           if-no-files-found: warn
           retention-days: 14
