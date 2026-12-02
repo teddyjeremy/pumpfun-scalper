@@ -1,6 +1,6 @@
 # Run 27: four-lane sniper findings
 
-Source: GitHub Actions run 46882242576, paper-only artifact. SOL/USD snapshot: $71.69 in the original run artifact.
+Source: GitHub Actions run 46882242576, paper-only artifact. SOL/USD snapshot: $72.455 in the processed-feed replay artifact.
 
 ## What the run established
 
