@@ -362,6 +362,7 @@ class LaneCAdapter:
         stop_loss: float = DEFAULT_STOP_LOSS,
         max_hold_ms: int = DEFAULT_MAX_HOLD_MS,
         min_buyers: int = DEFAULT_MIN_BUYERS,
+        min_signal_buyers: int = 1,
         min_buy_sol: float = DEFAULT_MIN_BUY_SOL,
         min_move: float = 0.05,
         gas_quote: float = 0.0,
@@ -375,6 +376,7 @@ class LaneCAdapter:
         self.stop_loss = stop_loss
         self.max_hold_ms = max_hold_ms
         self.min_buyers = min_buyers
+        self.min_signal_buyers = int(min_signal_buyers)
         self.min_buy_sol = min_buy_sol
         self.min_move = min_move
         self.gas_quote = float(gas_quote)
@@ -417,7 +419,7 @@ class LaneCAdapter:
         # Signal: first multi-buyer with positive flow
         if mint not in self.pending:
             if (
-                buyers >= self.min_buyers
+                buyers >= self.min_signal_buyers
                 and buy_sol >= self.min_buy_sol
                 and net > 0
                 and not creator_sell
