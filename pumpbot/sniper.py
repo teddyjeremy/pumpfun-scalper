@@ -334,22 +334,6 @@ class Sniper:
             ),
             "events": [{"kind": kind, "event": event} for kind, event in events],
         })
-        # Persist the exact eligible processed payloads for future strategy replay.
-        self.j.write("sniper_processed_events", {
-            "signature": str(signature), "slot": slot,
-            "source_received_at_epoch": source_received_at,
-            "source_received_ms": source_received_ms,
-            "decision_received_ms": decision_received_ms,
-            "source_endpoint": source_endpoint or "",
-            "source_feed_age_seconds": (
-                round(feed_age_seconds, 6) if feed_age_seconds is not None else None
-            ),
-            "processing_feed_age_seconds": (
-                round(processing_feed_age_seconds, 6)
-                if processing_feed_age_seconds is not None else None
-            ),
-            "events": [{"kind": kind, "event": event} for kind, event in events],
-        })
         # Timer state is advanced on the same decision clock used by the observer.
         self.four_lane_observer.timer_tick(decision_received_ms)
         discovery_deadline = self.started + DISCOVERY_SECONDS
