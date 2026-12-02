@@ -385,7 +385,6 @@ class LaneCAdapter:
         buyers = summary.get("buyer_count") or 0
         buy_sol = summary.get("buy_sol") or 0.0
         net = summary.get("net_buy_sol") or 0.0
-        move = summary.get("intra_transaction_price_move")
         creator_sell = summary.get("creator_sell")
 
         # Signal: first multi-buyer with positive flow
@@ -398,6 +397,7 @@ class LaneCAdapter:
             ):
                 self.pending[mint] = {
                     "signal_ms": summary["received_ms"],
+                    "signal_slot": int(summary.get("slot") or 0),
                     "signal_price": summary.get("final_price_sol"),
                 }
             return None
@@ -407,13 +407,26 @@ class LaneCAdapter:
         if summary["received_ms"] - pending["signal_ms"] > self.confirm_ms:
             self.pending.pop(mint, None)
             return None
+        # Confirmation must be a genuinely later Solana slot. Measure the
+        # move from the original signal price, not within-transaction movement
+        # (which is normally zero for a single-event transaction).
+        signal_slot = int(pending.get("signal_slot") or 0)
+        current_slot = int(summary.get("slot") or 0)
+        if current_slot <= signal_slot:
+            return None
+        signal_price = float(pending.get("signal_price") or 0.0)
+        current_price = float(summary.get("final_price_sol") or 0.0)
+        confirmation_move = (
+            current_price / signal_price - 1.0
+            if signal_price > 0 and current_price > 0 else None
+        )
         if (
             buyers >= self.min_buyers
             and buy_sol >= self.min_buy_sol
             and net > 0
             and not creator_sell
-            and move is not None
-            and move >= self.min_move
+            and confirmation_move is not None
+            and confirmation_move >= self.min_move
         ):
             self.pending.pop(mint, None)
             self.entries[mint] = {
