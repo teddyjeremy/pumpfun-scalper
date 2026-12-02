@@ -24,8 +24,18 @@ def read_jsonl(path: str) -> list[dict]:
     return rows
 
 
-def quality_warnings(recovery: dict) -> list[str]:
+def quality_warnings(recovery: dict, feed_telemetry: list[dict] | None = None) -> list[str]:
     warnings = []
+    feed_telemetry = feed_telemetry or []
+    disconnects = sum(row.get("status") == "disconnected" for row in feed_telemetry)
+    conflicts = sum(row.get("status") == "conflicting_duplicate_signature" for row in feed_telemetry)
+    upgrades = sum(row.get("status") == "signature_payload_upgraded" for row in feed_telemetry)
+    if disconnects > 10:
+        warnings.append(f"{disconnects} websocket disconnects occurred across configured feed endpoints")
+    if conflicts:
+        warnings.append(f"{conflicts} conflicting decoded payloads were quarantined across feed endpoints")
+    if upgrades:
+        warnings.append(f"{upgrades} empty notifications were upgraded when a provider supplied decoded events")
     if recovery.get("drain_timed_out") is not False:
         warnings.append("canonical confirmed-slot recovery did not drain completely")
     unresolved = recovery.get("unresolved_slots_at_shutdown") or []
@@ -118,7 +128,8 @@ def main() -> int:
         observer_rows.extend(read_jsonl(path))
     observer_shutdown = observer_rows[-1] if observer_rows else {}
 
-    warnings = quality_warnings(recovery_rows[-1])
+    feed_telemetry = read_jsonl(os.path.join(args.data_dir, "sniper_feed_telemetry_sniper.jsonl"))
+    warnings = quality_warnings(recovery_rows[-1], feed_telemetry)
     errors = quality_errors(recovery_rows[-1], dispatch_rows, observer_shutdown)
     for warning in warnings:
         print(f"::warning::Canonical recovery audit: {warning}")
