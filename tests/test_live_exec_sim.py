@@ -206,3 +206,22 @@ def test_paper_fill_requires_a_later_slot_and_post_eligibility_chain_time():
     # Only a later slot whose chain timestamp follows the eligibility time can fill.
     filled = wallet.event({**ev(), "timestamp": 11}, 12_000, 52, "future-slot")
     assert filled and filled["status"] == "filled"
+
+
+
+def test_websocket_arrival_fill_uses_receive_time_and_later_slot_not_second_quantized_chain_time():
+    wallet = VirtualWallet("A", 10)
+    intent = Intent("A", "M", "buy", 1_000, 300, 1, created_slot=50)
+    assert wallet.submit(intent)
+
+    # Same-slot activity cannot fill, even if it arrives after the delay.
+    assert wallet.event({**ev(), "timestamp": 1}, 1_600, 50, "same-slot",
+                        trust_received_time=True) is None
+    # A later slot arriving before the configured delay still cannot fill.
+    assert wallet.event({**ev(), "timestamp": 1}, 1_200, 51, "too-early",
+                        trust_received_time=True) is None
+    # A later slot received after the delay can fill even when the on-chain
+    # timestamp is only second-resolution and appears earlier than the intent.
+    filled = wallet.event({**ev(), "timestamp": 1}, 1_600, 51, "later-slot",
+                          trust_received_time=True)
+    assert filled and filled["status"] == "filled"
