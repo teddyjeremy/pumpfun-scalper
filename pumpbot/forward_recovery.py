@@ -76,6 +76,7 @@ class ForwardSlotRecovery:
             "transactions_dispatched": 0, "events_dispatched": 0,
             "fetch_failures": 0, "fetch_retry_attempts": 0,
             "terminal_fetch_failures": 0, "dispatch_failures": 0, "missing_slot": 0,
+            "failed_transactions_skipped": 0,
             "queue_overflow": 0, "late_notifications": 0,
             "prefetch_started": 0, "prefetch_reused": 0,
             "ledger_duplicates": 0, "ledger_quarantines": 0, "ledger_conflicts": 0,
@@ -329,11 +330,11 @@ class ForwardSlotRecovery:
 
                 transactions = block.get("transactions") or []
                 dispatched = 0
+                failed_transactions_skipped = 0
                 for transaction_index, transaction in enumerate(transactions):
                     meta = transaction.get("meta") or {}
                     if meta.get("err") is not None:
-                        self._emit("confirmed_failed_transaction_skipped",
-                                   slot=slot, transaction_index=transaction_index)
+                        failed_transactions_skipped += 1
                         continue
                     tx = transaction.get("transaction") or {}
                     signatures = tx.get("signatures") or []
@@ -396,6 +397,14 @@ class ForwardSlotRecovery:
                     self.stats["events_dispatched"] += len(decoded)
                     dispatched += 1
 
+                if failed_transactions_skipped:
+                    self.stats["failed_transactions_skipped"] += failed_transactions_skipped
+                    self._emit(
+                        "confirmed_failed_transactions_skipped",
+                        slot=slot,
+                        count=failed_transactions_skipped,
+                    )
+
                 if dispatched < 0:
                     self.processed_slots[slot] = False  # partial application is ambiguous; quarantine
                     if self.coverage:
@@ -434,9 +443,37 @@ class ForwardSlotRecovery:
         if drain_timeout_seconds < 0:
             raise ValueError("drain timeout cannot be negative")
         self.stopping = True
+        shutdown_started = time.monotonic()
         discovery_tasks = list(self._auto_reconcile_tasks)
         if discovery_tasks:
-            await asyncio.gather(*discovery_tasks, return_exceptions=True)
+            # Reconnect-range discovery is part of shutdown, but it must never
+            # hold shutdown hostage ahead of the bounded slot-drain deadline.
+            # Reserve most of the budget for canonical queued-slot recovery.
+            discovery_timeout = min(60.0, drain_timeout_seconds * 0.1)
+            if discovery_timeout > 0:
+                _done, pending_discovery = await asyncio.wait(
+                    discovery_tasks, timeout=discovery_timeout
+                )
+            else:
+                pending_discovery = set(discovery_tasks)
+            if pending_discovery:
+                pending_ranges = sorted(self._auto_reconcile_ranges)
+                for start_slot, end_slot in pending_ranges:
+                    self._failed_auto_reconcile_ranges.add((start_slot, end_slot))
+                    if self.coverage:
+                        self.coverage.add_failed_range(start_slot, end_slot)
+                self._emit(
+                    "shutdown_reconciliation_timeout",
+                    timeout_seconds=round(discovery_timeout, 3),
+                    pending_ranges=pending_ranges,
+                    action="ranges_marked_unresolved_shutdown_continues",
+                )
+                for task in pending_discovery:
+                    task.cancel()
+                await asyncio.gather(*pending_discovery, return_exceptions=True)
+            completed_discovery = [task for task in discovery_tasks if task.done()]
+            if completed_discovery:
+                await asyncio.gather(*completed_discovery, return_exceptions=True)
 
         worker = self.worker_task
         drain_timed_out = False
@@ -461,7 +498,12 @@ class ForwardSlotRecovery:
                         await asyncio.sleep(0)
 
             try:
-                await asyncio.wait_for(drain_all(), timeout=drain_timeout_seconds)
+                remaining_drain_seconds = max(
+                    0.0, drain_timeout_seconds - (time.monotonic() - shutdown_started)
+                )
+                if remaining_drain_seconds <= 0:
+                    raise asyncio.TimeoutError
+                await asyncio.wait_for(drain_all(), timeout=remaining_drain_seconds)
             except asyncio.TimeoutError:
                 drain_timed_out = True
                 self._emit(
