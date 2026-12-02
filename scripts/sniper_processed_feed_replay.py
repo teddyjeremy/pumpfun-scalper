@@ -16,8 +16,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from collections import defaultdict
 from typing import Any
+
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 from pumpbot.four_lane_adapters import make_default_adapters
 from pumpbot.four_lane_paper_observer import FourLanePaperObserver
