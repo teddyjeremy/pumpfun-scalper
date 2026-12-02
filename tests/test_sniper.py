@@ -399,6 +399,10 @@ def test_processed_websocket_feed_dispatches_timely_trade_without_waiting_for_re
     assert dispatch["source_endpoint"] == "test-websocket"
     assert dispatch["execution_status"] == "applied"
     assert dispatch["feed_age_seconds"] <= 3.0
+    processed_events = bot.j.read_kind("sniper_processed_events")
+    assert processed_events[-1]["signature"] == "processed-signal"
+    assert MINT in processed_events[-1]["eligible_mints"]
+    assert len(processed_events[-1]["events"]) == 2
 
 
 def test_processed_feed_rejects_stale_and_out_of_order_without_poisoning_observer(tmp_path):
