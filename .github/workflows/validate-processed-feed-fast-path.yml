@@ -1,6 +1,9 @@
 name: Replay sniper processed-feed artifact
 
 on:
+  push:
+    branches:
+      - fix/executable-curve-exits-and-feed-replay
   workflow_dispatch:
     inputs:
       source_run_id:
