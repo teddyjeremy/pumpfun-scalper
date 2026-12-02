@@ -84,7 +84,11 @@ class Sniper:
         self.j = Journal(cfg.data_dir, "sniper")
         self.j.log(f"Paper wallet conversion snapshot: SOL/USD=${SOL_USD:.6f}; stake=${STAKE_USD:.2f}; starting wallet=${START_WALLET_USD:.2f}")
         self.event_audit = EventIntegrityAudit()
+        # Charge half of the configured round-trip network/gas budget at each side.
+        # USD is converted using this run's pinned SOL/USD snapshot.
+        four_lane_gas_sol = (ROUND_TRIP_GAS_USD / 2.0) / SOL_USD
         # Isolated four-lane paper execution path (causal Intents + virtual wallets).
+        # TP/SL decisions use curve-quoted net liquidation value, not spot marks.
         # Runs in parallel with legacy research lanes; never signs or submits.
         four_adapters = make_default_adapters(
             stake=FOUR_LANE_STAKE_SOL,
@@ -93,11 +97,9 @@ class Sniper:
             stop_loss=STOP_LOSS,
             max_hold_ms=MAX_HOLD_SECONDS * 1000,
             min_buyers=2,
+            gas_quote=four_lane_gas_sol,
             lane_a_max_hold_ms=10_000,
         )
-        # Charge half of the configured round-trip network/gas budget at each side.
-        # USD is converted using this run's pinned SOL/USD snapshot.
-        four_lane_gas_sol = (ROUND_TRIP_GAS_USD / 2.0) / SOL_USD
         four_wallets = {
             lane: VirtualWallet(lane, FOUR_LANE_START_WALLET_SOL, gas_quote=four_lane_gas_sol)
             for lane in "ABCD"
