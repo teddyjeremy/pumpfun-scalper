@@ -146,6 +146,20 @@ jobs:
             --report-dir ./source/report \
             --tape-file sniper_tape_block_ordered_sniper.jsonl
 
+      - name: Replay four lanes using original websocket receive timestamps
+        run: |
+          python scripts/sniper_processed_feed_replay.py \
+            --data-dir ./source/data \
+            --out ./source/report \
+            --stake-usd 1.00 \
+            --starting-wallet-usd 10.00 \
+            --gas-usd 0.0285 \
+            --max-feed-age-seconds 3.0 \
+            --entry-delay-ms 300 \
+            --take-profit 0.20 \
+            --stop-loss 0.12 \
+            --max-hold-ms 30000
+
       - name: Upload reprocessed observation and replay reports
         if: always()
         uses: actions/upload-artifact@v4
