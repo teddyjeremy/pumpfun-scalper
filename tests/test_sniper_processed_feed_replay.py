@@ -86,36 +86,47 @@ def test_processed_feed_replay_uses_receive_time_and_excludes_stale_transactions
 
 
 def test_lane_tp_sl_use_curve_liquidation_value_not_spot_mark():
-    from pumpbot.four_lane_adapters import LaneBAdapter
+    from pumpbot.four_lane_adapters import LaneBAdapter, LaneCAdapter, LaneDAdapter
 
-    lane = LaneBAdapter(
-        stake=0.01, delay_ms=1, take_profit=0.20, stop_loss=0.12,
-        max_hold_ms=120_000, gas_quote=0.0001,
+    factories = (
+        lambda: LaneBAdapter(
+            stake=0.01, delay_ms=1, take_profit=0.20, stop_loss=0.12,
+            max_hold_ms=120_000, gas_quote=0.0001,
+        ),
+        lambda: LaneCAdapter(
+            stake=0.01, delay_ms=1, take_profit=0.20, stop_loss=0.12,
+            max_hold_ms=120_000, gas_quote=0.0001,
+        ),
+        lambda: LaneDAdapter(
+            stake=0.01, delay_ms=1, take_profit=0.20, stop_loss=0.12,
+            max_hold_ms=120_000, gas_quote=0.0001,
+        ),
     )
-    lane.entries["M"] = {
-        "entry_price": 1e-8, "entry_ms": 0, "tokens": 1.0,
-        "cost_quote": 0.01, "signature": "entry",
-    }
-    summary = {
-        "mint": "M", "received_ms": 1000, "final_price_sol": 1.5e-8,
-        "final_virtual_sol_reserves_raw": 1_000_000_000,
-        "final_virtual_token_reserves_raw": 100_000_000,
-        "fee_bps": 0, "creator_fee_bps": 0,
-    }
+    for factory in factories:
+        lane = factory()
+        lane.entries["M"] = {
+            "entry_price": 1e-8, "entry_ms": 0, "tokens": 1.0,
+            "cost_quote": 0.01, "signature": "entry",
+        }
+        summary = {
+            "mint": "M", "received_ms": 1000, "slot": 2,
+            "final_price_sol": 1.5e-8,
+            "final_virtual_sol_reserves_raw": 1_000_000_000,
+            "final_virtual_token_reserves_raw": 100_000_000,
+            "fee_bps": 0, "creator_fee_bps": 0,
+        }
 
-    # The spot mark is +50%, but executable curve liquidation is slightly
-    # negative after gas. It must not fire a false take-profit.
-    assert lane(summary) is None
+        # Spot is +50%, but the executable curve liquidation is negative.
+        # No false take-profit should be submitted.
+        assert lane(summary) is None
 
-    # A genuinely poor curve quote should fire the stop-loss.
-    summary["final_virtual_sol_reserves_raw"] = 400_000_000
-    stop = list(lane(summary) or [])
-    assert len(stop) == 1
-    assert stop[0].trigger == "stop_loss_executable"
+        summary["final_virtual_sol_reserves_raw"] = 400_000_000
+        stop = list(lane(summary) or [])
+        assert len(stop) == 1
+        assert stop[0].trigger == "stop_loss_executable"
 
-    # A genuinely profitable curve quote should fire the take-profit.
-    lane.entries["M"]["order_pending"] = None
-    summary["final_virtual_sol_reserves_raw"] = 2_000_000_000
-    take = list(lane(summary) or [])
-    assert len(take) == 1
-    assert take[0].trigger == "take_profit_executable"
+        lane.entries["M"]["order_pending"] = None
+        summary["final_virtual_sol_reserves_raw"] = 2_000_000_000
+        take = list(lane(summary) or [])
+        assert len(take) == 1
+        assert take[0].trigger == "take_profit_executable"
