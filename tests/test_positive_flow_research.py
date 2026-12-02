@@ -50,3 +50,17 @@ def test_rolling_flow_does_not_use_future_or_expired_transactions():
         min_net_buy_sol=0.10, min_reserve_fraction=0.001,
     )
     assert result[-1]["rolling_flow_buyer_count"] == 1
+
+
+
+def test_rolling_flow_uses_wallet_buy_sol_when_buyer_wallet_list_is_empty():
+    first = tx("M", "a", 1, 100.0, 1.00, [], 0.30, 0.00)
+    first["wallet_buy_sol"] = {"A": 0.30}
+    second = tx("M", "b", 2, 100.5, 1.02, [], 0.30, 0.00)
+    second["wallet_buy_sol"] = {"B": 0.30}
+    result = rolling_rows(
+        [first, second], 1.0, min_buyers=2, max_sell_ratio=0.25,
+        min_net_buy_sol=0.50, min_reserve_fraction=0.005,
+    )
+    assert result[-1]["buyer_wallets"] == ["A", "B"]
+    assert result[-1]["rolling_flow_gate_pass"] is True
