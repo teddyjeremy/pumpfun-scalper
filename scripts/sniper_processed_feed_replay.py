@@ -148,6 +148,7 @@ def replay(
             {**row, "received_ms": item["received_ms"], "slot": item["slot"]}
             for row in item["rows"]
         ]
+        observer.timer_tick(item["received_ms"])
         try:
             result = observer.process_transaction(
                 summaries,
