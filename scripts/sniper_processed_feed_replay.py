@@ -136,7 +136,7 @@ def replay(
         lane: VirtualWallet(lane, wallet_sol, gas_quote=gas_sol)
         for lane in "ABCD"
     }
-    observer = FourLanePaperObserver(adapters, wallets)
+    observer = FourLanePaperObserver(adapters, wallets, entry_window_seconds=30)
     replayed = 0
     submitted = 0
     rejected = 0
