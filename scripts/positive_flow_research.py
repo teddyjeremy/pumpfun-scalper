@@ -116,7 +116,8 @@ def build_report(data_dir, out_dir):
             })
             results.append(summary)
             key = (summary["net_pnl_usd"], summary["closed_trades"], summary["entries"])
-            best_details[str((window, buyers, sell_ratio, net_flow, reserve_fraction, delay))] = {
+            variant_key = str((window, buyers, sell_ratio, net_flow, reserve_fraction, delay))
+            best_details[variant_key] = {
                 "ranking_key": key,
                 "entries": replay["entries"],
                 "trades": replay["trades"],
@@ -141,7 +142,15 @@ def build_report(data_dir, out_dir):
             "No candidate threshold is promoted into live paper strategy configuration by this report.",
         ],
         "ranked_variants": results,
-        "top_variant_details": dict(list(best_details.items())[:10]),
+        "top_variant_details": {
+            str((item["window_seconds"], item["minimum_distinct_buyers"],
+                 item["maximum_sell_to_buy_ratio"], item["minimum_net_buy_sol"],
+                 item["minimum_net_buy_to_virtual_reserve"], item["latency_seconds"])):
+            best_details[str((item["window_seconds"], item["minimum_distinct_buyers"],
+                              item["maximum_sell_to_buy_ratio"], item["minimum_net_buy_sol"],
+                              item["minimum_net_buy_to_virtual_reserve"], item["latency_seconds"]))]
+            for item in results[:10]
+        },
     }
     with open(os.path.join(out_dir, "positive_flow_research.json"), "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2)
@@ -163,7 +172,7 @@ def build_report(data_dir, out_dir):
         )
     lines += ["", "## Interpretation", *[f"- {x}" for x in report["limitations"]]]
     with open(os.path.join(out_dir, "positive_flow_research.md"), "w", encoding="utf-8") as f:
-        f.write("\\n".join(lines) + "\\n")
+        f.write("\n".join(lines) + "\n")
     return {"input_transactions": len(source), "variant_count": len(results),
             "top_variants": results[:10]}
 
