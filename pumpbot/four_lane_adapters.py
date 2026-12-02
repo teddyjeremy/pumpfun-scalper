@@ -385,7 +385,7 @@ class LaneCAdapter:
         mint = summary.get("mint")
         if not mint:
             return None
-        # Exit
+        # Exit using the curve liquidation value of the actual filled token amount.
         entry = self.entries.get(mint)
         if entry:
             if entry.get("order_pending"):
@@ -399,20 +399,20 @@ class LaneCAdapter:
                 reason = "stop_loss_executable"
             elif held >= self.max_hold_ms:
                 reason = "time_cap"
-                if reason:
-                    return [
-                        Intent(
-                            "C",
-                            mint,
-                            "sell",
-                            summary["received_ms"],
-                            self.delay_ms,
-                            0.0,
-                            trigger=reason,
-                            expires_ms=self.expires_ms,
-                created_slot=int(summary.get("slot") or 0),
-                        )
-                    ]
+            if reason:
+                return [
+                    Intent(
+                        "C",
+                        mint,
+                        "sell",
+                        summary["received_ms"],
+                        self.delay_ms,
+                        0.0,
+                        trigger=reason,
+                        expires_ms=self.expires_ms,
+                        created_slot=int(summary.get("slot") or 0),
+                    )
+                ]
             return None
 
         buyers = summary.get("buyer_count") or 0
@@ -509,20 +509,20 @@ class LaneDAdapter(LaneAAdapter):
                 reason = "stop_loss_executable"
             elif held >= self.max_hold_ms:
                 reason = "time_cap"
-                if reason:
-                    return [
-                        Intent(
-                            "D",
-                            mint,
-                            "sell",
-                            summary["received_ms"],
-                            self.delay_ms,
-                            0.0,
-                            trigger=reason,
-                            expires_ms=self.expires_ms,
-                created_slot=int(summary.get("slot") or 0),
-                        )
-                    ]
+            if reason:
+                return [
+                    Intent(
+                        "D",
+                        mint,
+                        "sell",
+                        summary["received_ms"],
+                        self.delay_ms,
+                        0.0,
+                        trigger=reason,
+                        expires_ms=self.expires_ms,
+                        created_slot=int(summary.get("slot") or 0),
+                    )
+                ]
             return None
 
         if self.open_mint is not None:
