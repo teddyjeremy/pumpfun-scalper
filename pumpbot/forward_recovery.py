@@ -530,7 +530,15 @@ class ForwardSlotRecovery:
         if unresolved:
             self._emit("shutdown_with_unresolved_slots", slots=unresolved,
                        unresolved_count=len(unresolved), drain_timed_out=drain_timed_out)
-        return {
+        return self.shutdown_report(drain_timed_out=drain_timed_out)
+
+    def shutdown_report(self, *, drain_timed_out: bool, interrupted: bool = False,
+                        shutdown_error: str | None = None) -> dict:
+        """Build durable best-effort shutdown evidence, including outstanding work."""
+        queued = list(self.queue._queue)
+        unresolved = sorted(set(queued) | self.pending_slots | self.unresolved_slots | self.overflow_backlog
+                            | ({self.in_flight_slot} if self.in_flight_slot is not None else set()))
+        report = {
             **self.stats,
             "pending_slots": sorted(self.pending_slots),
             "queued_slots_at_shutdown": queued,
@@ -544,8 +552,12 @@ class ForwardSlotRecovery:
             "overflow_backlog": sorted(self.overflow_backlog),
             "automatic_reconciliation_pending": sorted(self._auto_reconcile_ranges),
             "failed_reconciliation_ranges": sorted(self._failed_auto_reconcile_ranges),
-            "drain_timed_out": drain_timed_out,
+            "drain_timed_out": bool(drain_timed_out),
+            "shutdown_interrupted": bool(interrupted),
         }
+        if shutdown_error:
+            report["shutdown_error"] = shutdown_error
+        return report
 
     def _schedule_auto_reconcile(self, start_slot: int, end_slot: int):
         key = (start_slot, end_slot)

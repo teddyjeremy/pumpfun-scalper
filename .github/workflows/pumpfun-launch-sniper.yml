@@ -112,9 +112,11 @@ jobs:
         shell: bash
         run: |
           duration="$((SNIPER_DISCOVERY_SECONDS + SNIPER_TAIL_SECONDS))"
-          timeout_seconds="$((duration + 1830))"
-          echo "Paper-only launch sniper: discovery=$((SNIPER_DISCOVERY_SECONDS / 60)) minutes, plus ten-minute tape tail and 1800-second recovery-drain buffer."
-          timeout --signal=INT --kill-after=1860s "${timeout_seconds}s" python -m pumpbot.sniper
+          drain_seconds="${SNIPER_RECOVERY_DRAIN_TIMEOUT_SECONDS:-1800}"
+          # Recovery can spend 60s reconciling reconnect gaps before its drain.
+          timeout_seconds="$((duration + drain_seconds + 300))"
+          echo "Paper-only launch sniper: discovery=$((SNIPER_DISCOVERY_SECONDS / 60)) minutes, plus ten-minute tape tail, bounded recovery drain, and five-minute watchdog margin."
+          timeout --signal=INT --kill-after=120s "${timeout_seconds}s" python -m pumpbot.sniper
 
       - name: Build sniper report
         if: always()

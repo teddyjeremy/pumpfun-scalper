@@ -77,11 +77,16 @@ class Feed:
         name = redact(url)
         backoff = 1
         while True:
+            session_started = 0.0
             try:
-                async with websockets.connect(url, max_size=2 ** 24, ping_interval=20, ping_timeout=60, close_timeout=10) as ws:
+                async with websockets.connect(
+                    url, max_size=2 ** 24, ping_interval=20, ping_timeout=120,
+                    close_timeout=10, open_timeout=30,
+                ) as ws:
                     await ws.send(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "logsSubscribe",
                                               "params": [{"mentions": [PUMP_PROGRAM]}, {"commitment": "processed"}]}))
                     now = time.time()
+                    session_started = now
                     gap_seconds = (now - self._disconnected_at.pop(name)) if name in self._disconnected_at else None
                     self.connections[name] = self.connections.get(name, 0) + 1
                     self._connected_at[name] = now
@@ -91,7 +96,6 @@ class Feed:
                                     gap_seconds=gap_seconds, last_observed_slot=self.last_slot.get(name),
                                     connection_count=self.connections[name])
                     self.log(f"feed connected: {name}")
-                    backoff = 1
                     async for raw in ws:
                         recv = time.time()
                         self.last_msg[name] = recv
@@ -129,9 +133,7 @@ class Feed:
                             self.last_slot[name] = max(context_slot, self.last_slot.get(name, 0))
                         if evs:
                             self.decoded_events += len(evs)
-                        # The confirmed-slot coordinator also needs a wake-up for
-                        # transactions whose logs contain no decodable events: CPI
-                        # payloads may still be recoverable from getBlock.
+                        # Wake confirmed-block recovery even if processed logs do not decode.
                         if self.include_source_metadata:
                             self.on_events(evs, sig, context_slot, recv, name)
                         elif evs:
@@ -140,9 +142,10 @@ class Feed:
                             self._telemetry(name, "decoded", signature=sig, slot=context_slot, event_count=len(evs))
                         else:
                             self._telemetry(name, "signature_no_decoded_events", signature=sig, slot=context_slot)
-                    # A clean websocket close is still a feed interruption; retry and account for it.
                     self.disconnects[name] = self.disconnects.get(name, 0) + 1
                     self._disconnected_at[name] = time.time()
+                    if session_started and time.time() - session_started >= 60:
+                        backoff = 1
                     self._telemetry(name, "disconnected", error_type="WebSocketClosed", retry_seconds=backoff,
                                     disconnect_count=self.disconnects[name])
             except asyncio.CancelledError:
@@ -150,11 +153,15 @@ class Feed:
             except Exception as e:
                 self.disconnects[name] = self.disconnects.get(name, 0) + 1
                 self._disconnected_at[name] = time.time()
+                if session_started and time.time() - session_started >= 60:
+                    backoff = 1
                 self._telemetry(name, "disconnected", error_type=type(e).__name__, retry_seconds=backoff,
                                 disconnect_count=self.disconnects[name])
                 self.log(f"feed {name} dropped: {type(e).__name__}; reconnect in {backoff}s")
-                await asyncio.sleep(backoff)
-                backoff = min(backoff * 2, 30)
+            # Backoff is reset only after a genuinely stable session. Short-lived
+            # connections otherwise escalate instead of hammering a flapping endpoint.
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, 30)
 
     async def run(self):
         await asyncio.gather(*(self._one(u) for u in self.urls))
