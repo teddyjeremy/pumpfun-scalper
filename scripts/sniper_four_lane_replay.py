@@ -54,6 +54,7 @@ def replay(data_dir, out_dir, stake_usd=1.0, starting_wallet_usd=10.0, gas_usd=0
     wallets={lane:VirtualWallet(lane,wallet_sol,gas_quote=gas_sol) for lane in "ABCD"}
     observer=FourLanePaperObserver(base_adapters,wallets,entry_window_seconds=entry_window_seconds)
     seen=set(); previous=0; replayed=0; skipped=defaultdict(int)
+    last_received_ms=0
     for d in dispatches:
         sig=str(d.get("signature") or "")
         if not sig or sig in seen:
@@ -73,11 +74,21 @@ def replay(data_dir, out_dir, stake_usd=1.0, starting_wallet_usd=10.0, gas_usd=0
         # recorded actionable dispatch time, never the on-chain timestamp.
         txs=[{**row,"received_ms":received,"slot":slot} for row in txs]
         try:
+            # Match the production one-second timer: pending orders can expire
+            # even when no transaction arrives for the mint.
+            observer.timer_tick(received)
             observer.process_transaction(txs,[(kind,payload) for _,kind,payload in raw],
                                          sig,slot,received)
         except (ValueError,RuntimeError):
             skipped["observer_rejected_input"]+=1; continue
         replayed+=1
+        last_received_ms=max(last_received_ms,received)
+    if last_received_ms:
+        max_order_lifetime=max(
+            int(getattr(adapter,"expires_ms",3000)) + int(getattr(adapter,"delay_ms",delay))
+            for adapter in base_adapters.values()
+        )
+        observer.timer_tick(last_received_ms + max_order_lifetime + 1)
     lanes={}
     for lane,wallet in wallets.items():
         state=wallet.snapshot()
