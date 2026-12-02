@@ -1021,8 +1021,29 @@ class Sniper:
             coverage_path=os.path.join(self.cfg.data_dir, 'sniper_slot_coverage.json'),
         )
         recovery_task = asyncio.create_task(recovery.run())
+        def on_feed_events(events, signature, slot, received_at, source_endpoint=""):
+            # Enqueue canonical recovery first so paper strategy work can never
+            # delay the recovery pipeline.
+            recovery.enqueue(events, signature, slot, received_at, source_endpoint)
+            if self.four_lane_observer.poisoned:
+                return
+            try:
+                self.on_processed_events(events, signature, slot, received_at, source_endpoint)
+            except Exception as exc:
+                self.processed_feed_errors += 1
+                self.j.write("sniper_processed_feed_errors", {
+                    "signature": str(signature or ""), "slot": slot,
+                    "source_endpoint": source_endpoint or "",
+                    "error_type": type(exc).__name__, "error": str(exc),
+                    "observer_poisoned": self.four_lane_observer.poisoned,
+                })
+                self.j.log(
+                    f"four-lane processed-feed dispatch quarantined for {signature}: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+
         feed = Feed(
-            self.cfg.feed_ws_urls, recovery.enqueue, self.j.log,
+            self.cfg.feed_ws_urls, on_feed_events, self.j.log,
             on_telemetry=feed_telemetry, include_source_metadata=True,
             on_reconnect=recovery.note_feed_reconnect,
         )
