@@ -96,6 +96,11 @@ class FourLanePaperObserver:
                     if entry is not None:
                         entry["entry_price"] = outcome.get("price") or entry.get("entry_price")
                         entry["entry_ms"] = outcome.get("fill_ms", received_ms)
+                        entry["tokens"] = outcome.get("token_amount")
+                        entry["cost_quote"] = (
+                            float(outcome.get("quote_amount") or 0.0) +
+                            float(outcome.get("gas_quote") or 0.0)
+                        )
                         entry["order_pending"] = None
                     if rolling_state is not None:
                         rolling_state["buy_pending"] = False
@@ -203,7 +208,7 @@ class FourLanePaperObserver:
 
     @staticmethod
     def _adapter_snapshot(adapter):
-        fields = ("lane", "stake", "delay_ms", "expires_ms", "confirm_ms", "take_profit",
+        fields = ("lane", "stake", "delay_ms", "expires_ms", "confirm_ms", "take_profit", "gas_quote", "gas_quote",
                   "stop_loss", "max_hold_ms", "min_buyers", "min_buy_sol", "min_move",
                   "rolling_window_ms", "rolling_min_buyers", "rolling_min_buy_sol",
                   "rolling_min_net_buy_sol", "rolling_max_sell_ratio", "rolling_min_move",
