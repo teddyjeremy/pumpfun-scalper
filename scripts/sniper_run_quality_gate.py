@@ -112,7 +112,7 @@ def main() -> int:
     dispatch_rows = read_jsonl(os.path.join(args.data_dir, "sniper_four_lane_dispatch_sniper.jsonl"))
 
     observer_rows = []
-    for path in glob.glob(os.path.join(args.data_dir, "sniper_four_lane_observer_at_shutdown*.jsonl")):
+    for path in glob.glob(os.path.join(args.data_dir, "four_lane_observer_at_shutdown*.jsonl")):
         observer_rows.extend(read_jsonl(path))
     observer_shutdown = observer_rows[-1] if observer_rows else {}
 
