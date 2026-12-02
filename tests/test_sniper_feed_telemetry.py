@@ -24,10 +24,23 @@ def test_feed_telemetry_callback_receives_record():
     assert records[0]["error_type"] == "TestError"
 
 
-def test_signature_payload_classification_distinguishes_exact_and_conflicting_duplicates():
+def test_signature_payload_classification_uses_decoded_event_payloads():
     f = Feed(["wss://example.invalid"], lambda *args: None)
-    first = f._payload_fingerprint(["Program data: abc"])
-    changed = f._payload_fingerprint(["Program data: xyz"])
-    assert f._classify_signature("sig1", first) == "new"
-    assert f._classify_signature("sig1", first) == "duplicate"
-    assert f._classify_signature("sig1", changed) == "conflict"
+    first_events = [("trade", {"mint": "M", "sol_amount": 100, "user": "buyer"})]
+    changed_events = [("trade", {"mint": "M", "sol_amount": 200, "user": "buyer"})]
+    first = f._payload_fingerprint(first_events)
+    changed = f._payload_fingerprint(changed_events)
+    assert f._classify_signature("sig1", first, len(first_events)) == "new"
+    assert f._classify_signature("sig1", first, len(first_events)) == "duplicate"
+    assert f._classify_signature("sig1", changed, len(changed_events)) == "conflict"
+
+
+def test_signature_with_no_decoded_events_can_be_upgraded_by_second_provider():
+    f = Feed(["wss://example.invalid"], lambda *args: None)
+    empty = f._payload_fingerprint([])
+    decoded_events = [("trade", {"mint": "M", "sol_amount": 100, "user": "buyer"})]
+    decoded = f._payload_fingerprint(decoded_events)
+    assert f._classify_signature("sig1", empty, 0) == "new"
+    assert f._classify_signature("sig1", decoded, len(decoded_events)) == "upgrade"
+    assert f.upgraded_signatures == 0  # metric increments in notification handling
+    assert f._classify_signature("sig1", decoded, len(decoded_events)) == "duplicate"
