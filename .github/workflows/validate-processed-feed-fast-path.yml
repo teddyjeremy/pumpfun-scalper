@@ -1,0 +1,64 @@
+name: Validate processed-feed sniper fast path and run 27 replay
+
+on:
+  push:
+    branches:
+      - fix/executable-curve-exits-and-feed-replay
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  validate-and-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout changes
+        uses: actions/checkout@v4
+
+      - name: Download run 27 source artifact
+        uses: actions/download-artifact@v4
+        with:
+          repository: ${{ github.repository }}
+          run-id: 46882242576
+          github-token: ${{ github.token }}
+          name: pumpfun-launch-sniper-27
+          path: ./source
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies and run full test suite
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pytest -q
+          python -m compileall -q pumpbot scripts
+
+      - name: Replay four lanes on timely websocket events
+        run: |
+          python scripts/sniper_processed_feed_replay.py \
+            --data-dir ./source/data \
+            --out ./source/report \
+            --stake-usd 1.00 \
+            --starting-wallet-usd 10.00 \
+            --gas-usd 0.0285 \
+            --max-feed-age-seconds 3.0 \
+            --entry-delay-ms 300 \
+            --take-profit 0.20 \
+            --stop-loss 0.12 \
+            --max-hold-ms 30000
+
+      - name: Upload corrected run 27 report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sniper-run-27-processed-feed-final
+          path: source/report/four_lane_processed_feed_replay.json
+          if-no-files-found: warn
+          retention-days: 14
