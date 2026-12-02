@@ -134,6 +134,16 @@ def replay_lane(rows, *, latency_seconds, wallet_loss_guard, positive_entry_flow
 
         candidate = pending.get(mint)
         if candidate:
+            # In rolling-flow research, refresh the candidate's causal buyer
+            # breadth and flow while its confirmation window is still open.
+            # Keep the original signal time/signature/wallet for latency and
+            # wallet-lock accounting; only its observed rolling features evolve.
+            if "rolling_flow_window_seconds" in tx:
+                candidate["signal_buyer_wallets"] = sorted(
+                    set(str(w) for w in (tx.get("buyer_wallets") or []) if w)
+                )
+                candidate["signal_net_buy_sol"] = float(tx.get("net_buy_sol") or 0.0)
+                candidate["signal_creator_sell"] = bool(tx.get("creator_sell"))
             elapsed = observed - candidate["signal_observed_at_epoch"]
             if (signature == candidate["signal_signature"] or slot <= candidate["signal_slot"]
                     or elapsed < latency_seconds):
