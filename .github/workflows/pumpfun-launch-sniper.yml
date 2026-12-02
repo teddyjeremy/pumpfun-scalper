@@ -165,7 +165,7 @@ jobs:
  
       - name: Build rolling positive-flow threshold research
         if: always()
-        run: python scripts/positive_flow_research.py --data-dir ./data --out ./report
+        run: python -m scripts.positive_flow_research --data-dir ./data --out ./report
 
       - name: Build wallet-loss policy ablation
         if: always()
