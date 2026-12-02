@@ -50,8 +50,8 @@ def test_stale_recovered_transaction_is_recorded_but_never_dispatched(tmp_path):
     stale_rows = bot.j.read_kind("sniper_stale_transactions")
     assert len(stale_rows) == 1
     assert stale_rows[0]["decision"] == "record_only_skip_strategy_dispatch"
-    dispatch = bot.j.read_kind("sniper_four_lane_dispatch")[-1]
-    assert dispatch["execution_status"] == "skipped_stale_feed"
+    audit = bot.j.read_kind("sniper_four_lane_confirmed_audit")[-1]
+    assert audit["decision"] == "canonical_audit_only_processed_feed_dispatch_is_authoritative"
 
 
 def test_four_lane_wallet_converts_usd_stake_and_capital_to_sol(tmp_path):
@@ -373,3 +373,61 @@ def test_four_lane_wallet_uses_half_round_trip_gas_budget_per_side(tmp_path):
     wallet = bot.four_lane_observer.coordinator.wallets["A"]
     expected_round_trip_sol = sniper_module.ROUND_TRIP_GAS_USD / sniper_module.SOL_USD
     assert wallet.gas_quote * 2 == pytest.approx(expected_round_trip_sol)
+
+
+
+def test_processed_websocket_feed_dispatches_timely_trade_without_waiting_for_recovery(tmp_path):
+    bot = make_sniper(tmp_path)
+    now = int(bot.started)
+    create = dict(create_event()[1], timestamp=now)
+    bot.on_processed_events([("create", create)], "processed-create", 1, bot.started)
+
+    signal = [
+        dict(trade_event(now + 1, user=BUYER)[1], sol_amount=300_000_000),
+        dict(trade_event(now + 1, user=BUYER2, price_mult=1.02)[1], sol_amount=300_000_000),
+    ]
+    result = bot.on_processed_events(
+        [("trade", event) for event in signal],
+        "processed-signal", 2, bot.started + 1.5, "test-websocket",
+    )
+
+    assert result["execution"]["status"] == "applied"
+    assert result["summaries_processed"] == 1
+    assert {item["lane"] for item in result["submitted"]} >= {"B", "D"}
+    dispatch = bot.j.read_kind("sniper_four_lane_dispatch")[-1]
+    assert dispatch["source_mode"] == "processed_websocket"
+    assert dispatch["source_endpoint"] == "test-websocket"
+    assert dispatch["execution_status"] == "applied"
+    assert dispatch["feed_age_seconds"] <= 3.0
+
+
+def test_processed_feed_rejects_stale_and_out_of_order_without_poisoning_observer(tmp_path):
+    bot = make_sniper(tmp_path)
+    now = int(bot.started)
+    create = dict(create_event()[1], timestamp=now)
+    bot.on_processed_events([("create", create)], "processed-create", 1, bot.started)
+    applied_after_create = bot.four_lane_observer.coordinator.applied_transactions
+
+    stale = [dict(trade_event(now + 1)[1], sol_amount=600_000_000)]
+    bot.on_processed_events(
+        [("trade", event) for event in stale],
+        "processed-stale", 2, bot.started + 10,
+    )
+    assert bot.four_lane_observer.coordinator.applied_transactions == applied_after_create
+    assert bot.processed_feed_stale_skips == 1
+
+    fresh = [dict(trade_event(now + 10)[1], sol_amount=600_000_000)]
+    bot.on_processed_events(
+        [("trade", event) for event in fresh],
+        "processed-fresh", 4, bot.started + 11,
+    )
+    applied_after_fresh = bot.four_lane_observer.coordinator.applied_transactions
+    assert applied_after_fresh == applied_after_create + 1
+
+    bot.on_processed_events(
+        [("trade", event) for event in fresh],
+        "processed-old-slot", 3, bot.started + 12,
+    )
+    assert bot.processed_feed_out_of_order_skips == 1
+    assert bot.four_lane_observer.coordinator.applied_transactions == applied_after_fresh
+    assert not bot.four_lane_observer.poisoned

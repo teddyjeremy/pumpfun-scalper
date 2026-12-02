@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from typing import Iterable
+import math
 
 from .live_exec_sim import Intent
 
@@ -33,6 +34,37 @@ DEFAULT_STOP_LOSS = 0.10
 DEFAULT_MAX_HOLD_MS = 120_000
 DEFAULT_MIN_BUYERS = 2
 DEFAULT_MIN_BUY_SOL = 0.5
+
+
+def _executable_net_return(summary: dict, entry: dict, gas_quote: float) -> float | None:
+    """Estimate net liquidation return from current bonding-curve reserves.
+
+    Entry cost/tokens come from the actual VirtualWallet buy fill. Exit value
+    uses the same constant-product reserve quote, protocol fees and exit gas
+    as VirtualWallet.event. Missing reserves fail closed for TP/SL decisions.
+    """
+    try:
+        tokens = float(entry.get("tokens") or 0.0)
+        cost = float(entry.get("cost_quote") or 0.0)
+        quote_reserves = float(summary.get("final_virtual_sol_reserves_raw") or 0.0)
+        token_reserves = float(summary.get("final_virtual_token_reserves_raw") or 0.0)
+        fee_bps = max(0.0, float(summary.get("fee_bps") or 0.0) +
+                      float(summary.get("creator_fee_bps") or 0.0))
+        gas = float(gas_quote)
+    except (TypeError, ValueError):
+        return None
+    values = (tokens, cost, quote_reserves, token_reserves, fee_bps, gas)
+    if not all(math.isfinite(value) for value in values):
+        return None
+    if tokens <= 0 or cost <= 0 or quote_reserves <= 0 or token_reserves <= 0:
+        return None
+    if fee_bps >= 10_000 or gas < 0:
+        return None
+    tokens_raw = tokens * 1_000_000
+    gross_lamports = quote_reserves * tokens_raw / (token_reserves + tokens_raw)
+    gross_quote = gross_lamports / 1_000_000_000
+    net_quote = gross_quote * (1.0 - fee_bps / 10_000.0) - gas
+    return net_quote / cost - 1.0
 
 
 class _BaseMultiBuyer:
@@ -51,6 +83,7 @@ class _BaseMultiBuyer:
         max_hold_ms: int = DEFAULT_MAX_HOLD_MS,
         min_buyers: int = DEFAULT_MIN_BUYERS,
         min_buy_sol: float = DEFAULT_MIN_BUY_SOL,
+        gas_quote: float = 0.0,
     ):
         self.lane = lane
         self.stake = stake
@@ -62,6 +95,7 @@ class _BaseMultiBuyer:
         self.max_hold_ms = max_hold_ms
         self.min_buyers = min_buyers
         self.min_buy_sol = min_buy_sol
+        self.gas_quote = float(gas_quote)
         self.pending: dict[str, dict] = {}  # mint -> signal state
         self.entries: dict[str, dict] = {}  # mint -> entry record (for exits)
         self.locked_wallets: set[str] = set()
@@ -71,16 +105,13 @@ class _BaseMultiBuyer:
         entry = self.entries.get(mint)
         if not entry or entry.get("order_pending"):
             return []
-        price = summary.get("final_price_sol") or 0.0
-        if not price or not entry.get("entry_price"):
-            return []
-        move = price / entry["entry_price"] - 1.0
+        executable_return = _executable_net_return(summary, entry, self.gas_quote)
         held = (summary.get("received_ms") or 0) - entry["entry_ms"]
         reason = None
-        if move >= self.take_profit:
-            reason = "take_profit"
-        elif move <= -self.stop_loss:
-            reason = "stop_loss"
+        if executable_return is not None and executable_return >= self.take_profit:
+            reason = "take_profit_executable"
+        elif executable_return is not None and executable_return <= -self.stop_loss:
+            reason = "stop_loss_executable"
         elif held >= self.max_hold_ms:
             reason = "time_cap"
         if reason is None:
@@ -106,6 +137,8 @@ class _BaseMultiBuyer:
             "entry_ms": summary["received_ms"],
             "signal_wallet": signal_wallet,
             "signature": summary["signature"],
+            "tokens": None,
+            "cost_quote": None,
         }
 
 
@@ -329,8 +362,10 @@ class LaneCAdapter:
         stop_loss: float = DEFAULT_STOP_LOSS,
         max_hold_ms: int = DEFAULT_MAX_HOLD_MS,
         min_buyers: int = DEFAULT_MIN_BUYERS,
+        min_signal_buyers: int = 1,
         min_buy_sol: float = DEFAULT_MIN_BUY_SOL,
         min_move: float = 0.05,
+        gas_quote: float = 0.0,
     ):
         self.lane = "C"
         self.stake = stake
@@ -341,8 +376,10 @@ class LaneCAdapter:
         self.stop_loss = stop_loss
         self.max_hold_ms = max_hold_ms
         self.min_buyers = min_buyers
+        self.min_signal_buyers = int(min_signal_buyers)
         self.min_buy_sol = min_buy_sol
         self.min_move = min_move
+        self.gas_quote = float(gas_quote)
         self.pending: dict[str, dict] = {}
         self.entries: dict[str, dict] = {}
 
@@ -350,36 +387,28 @@ class LaneCAdapter:
         mint = summary.get("mint")
         if not mint:
             return None
-        # Exit
+        # Exit using the curve liquidation value of the actual filled token amount.
         entry = self.entries.get(mint)
         if entry:
             if entry.get("order_pending"):
                 return None
-            price = summary.get("final_price_sol") or 0.0
-            if price and entry.get("entry_price"):
-                move = price / entry["entry_price"] - 1.0
-                held = (summary.get("received_ms") or 0) - entry["entry_ms"]
-                reason = None
-                if move >= self.take_profit:
-                    reason = "take_profit"
-                elif move <= -self.stop_loss:
-                    reason = "stop_loss"
-                elif held >= self.max_hold_ms:
-                    reason = "time_cap"
-                if reason:
-                    return [
-                        Intent(
-                            "C",
-                            mint,
-                            "sell",
-                            summary["received_ms"],
-                            self.delay_ms,
-                            0.0,
-                            trigger=reason,
-                            expires_ms=self.expires_ms,
-                created_slot=int(summary.get("slot") or 0),
-                        )
-                    ]
+            executable_return = _executable_net_return(summary, entry, self.gas_quote)
+            held = (summary.get("received_ms") or 0) - entry["entry_ms"]
+            reason = None
+            if executable_return is not None and executable_return >= self.take_profit:
+                reason = "take_profit_executable"
+            elif executable_return is not None and executable_return <= -self.stop_loss:
+                reason = "stop_loss_executable"
+            elif held >= self.max_hold_ms:
+                reason = "time_cap"
+            if reason:
+                return [
+                    Intent(
+                        "C", mint, "sell", summary["received_ms"], self.delay_ms, 0.0,
+                        trigger=reason, expires_ms=self.expires_ms,
+                        created_slot=int(summary.get("slot") or 0),
+                    )
+                ]
             return None
 
         buyers = summary.get("buyer_count") or 0
@@ -390,7 +419,7 @@ class LaneCAdapter:
         # Signal: first multi-buyer with positive flow
         if mint not in self.pending:
             if (
-                buyers >= self.min_buyers
+                buyers >= self.min_signal_buyers
                 and buy_sol >= self.min_buy_sol
                 and net > 0
                 and not creator_sell
@@ -432,6 +461,8 @@ class LaneCAdapter:
             self.entries[mint] = {
                 "entry_price": summary.get("final_price_sol") or pending.get("signal_price"),
                 "entry_ms": summary["received_ms"],
+                "tokens": None,
+                "cost_quote": None,
             }
             return [
                 Intent(
@@ -465,31 +496,23 @@ class LaneDAdapter(LaneAAdapter):
         if entry:
             if entry.get("order_pending"):
                 return None
-            price = summary.get("final_price_sol") or 0.0
-            if price and entry.get("entry_price"):
-                move = price / entry["entry_price"] - 1.0
-                held = (summary.get("received_ms") or 0) - entry["entry_ms"]
-                reason = None
-                if move >= self.take_profit:
-                    reason = "take_profit"
-                elif move <= -self.stop_loss:
-                    reason = "stop_loss"
-                elif held >= self.max_hold_ms:
-                    reason = "time_cap"
-                if reason:
-                    return [
-                        Intent(
-                            "D",
-                            mint,
-                            "sell",
-                            summary["received_ms"],
-                            self.delay_ms,
-                            0.0,
-                            trigger=reason,
-                            expires_ms=self.expires_ms,
-                created_slot=int(summary.get("slot") or 0),
-                        )
-                    ]
+            executable_return = _executable_net_return(summary, entry, self.gas_quote)
+            held = (summary.get("received_ms") or 0) - entry["entry_ms"]
+            reason = None
+            if executable_return is not None and executable_return >= self.take_profit:
+                reason = "take_profit_executable"
+            elif executable_return is not None and executable_return <= -self.stop_loss:
+                reason = "stop_loss_executable"
+            elif held >= self.max_hold_ms:
+                reason = "time_cap"
+            if reason:
+                return [
+                    Intent(
+                        "D", mint, "sell", summary["received_ms"], self.delay_ms, 0.0,
+                        trigger=reason, expires_ms=self.expires_ms,
+                        created_slot=int(summary.get("slot") or 0),
+                    )
+                ]
             return None
 
         if self.open_mint is not None:

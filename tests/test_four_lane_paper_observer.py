@@ -463,6 +463,9 @@ def test_lane_d_locks_all_buyers_from_a_losing_signal_and_blocks_reentry():
         "mint": "M1", "signature": "s2", "received_ms": 1011,
         "buyer_count": 0, "buy_sol": 0.0, "net_buy_sol": 0.0,
         "creator_sell": False, "final_price_sol": entry_price * 0.5,
+        "final_virtual_sol_reserves_raw": 1_000_000_000,
+        "final_virtual_token_reserves_raw": t,
+        "fee_bps": 0, "creator_fee_bps": 0,
     }
     result = observer.process_transaction(confirm, [buy_event], "s2", 2, 1011)
     assert result["submitted"][0]["side"] == "sell"
@@ -525,6 +528,9 @@ def test_adapter_does_not_resubmit_exit_while_sell_order_is_pending():
         "mint": "M", "signature": "s3", "received_ms": 1022,
         "buyer_count": 0, "buy_sol": 0.0, "net_buy_sol": 0.0,
         "creator_sell": False, "final_price_sol": entry_price * 1.25,
+        "final_virtual_sol_reserves_raw": 40_000_000_000,
+        "final_virtual_token_reserves_raw": t,
+        "fee_bps": 0, "creator_fee_bps": 0,
     }
     third = observer.process_transaction(take_profit, [], "s3", 3, 1022)
     assert len(third["submitted"]) == 1
@@ -643,3 +649,118 @@ def test_legacy_observer_checkpoint_restores_with_runtime_entry_window():
         legacy, make_default_adapters(), entry_window_seconds=30
     )
     assert restored.entry_window_seconds == 30
+
+
+
+def test_buy_fill_reconciles_actual_curve_tokens_and_cost_for_executable_exits():
+    from pumpbot.four_lane_adapters import make_default_adapters
+
+    adapters = make_default_adapters(
+        stake=0.01, delay_ms=1, min_buyers=2, min_buy_sol=0.5, gas_quote=0.0001
+    )
+    wallets = {lane: VirtualWallet(lane, 10, gas_quote=0.0001) for lane in "ABCD"}
+    observer = FourLanePaperObserver(adapters, wallets, entry_window_seconds=30)
+    signal = {
+        "mint": "M", "signature": "signal", "received_ms": 1000, "slot": 1,
+        "t_plus": 1, "buyer_count": 2, "buyer_wallets": ["w1", "w2"],
+        "first_buyer_wallet": "w1", "buy_sol": 1.0, "net_buy_sol": 1.0,
+        "creator_sell": False, "final_price_sol": 1e-8,
+    }
+    signal_event = [("trade", {
+        "mint": "M", "quote_reserves": 100_000_000_000,
+        "token_reserves": 1_000_000_000, "fee_bps": 100,
+    })]
+    first = observer.process_transaction(signal, signal_event, "signal", 1, 1000)
+    assert any(intent["lane"] == "B" for intent in first["submitted"])
+
+    followup = {
+        **signal, "signature": "followup", "received_ms": 1002, "slot": 2,
+        "buyer_count": 1, "buyer_wallets": ["w1"], "buy_sol": 0.01,
+        "net_buy_sol": 0.01,
+        "final_virtual_sol_reserves_raw": 110_000_000_000,
+        "final_virtual_token_reserves_raw": 1_000_000_000,
+        "fee_bps": 0, "creator_fee_bps": 0,
+    }
+    followup_event = [("trade", {
+        "mint": "M", "quote_reserves": 110_000_000_000,
+        "token_reserves": 1_000_000_000, "fee_bps": 0,
+    })]
+    observer.process_transaction(followup, followup_event, "followup", 2, 1002)
+
+    entry = observer.adapters["B"].entries["M"]
+    assert entry["tokens"] > 0
+    assert entry["cost_quote"] == pytest.approx(0.0101)
+
+
+def test_adapter_checkpoint_restores_gas_quote_used_by_executable_exit_estimator():
+    from pumpbot.four_lane_adapters import make_default_adapters
+
+    adapters = make_default_adapters(gas_quote=0.000123)
+    observer = make_observer(adapters)
+    restored = FourLanePaperObserver.from_snapshot(observer.snapshot(), make_default_adapters())
+    assert restored.adapters["A"].gas_quote == pytest.approx(0.000123)
+    assert restored.adapters["B"].gas_quote == pytest.approx(0.000123)
+    assert restored.adapters["C"].gas_quote == pytest.approx(0.000123)
+    assert restored.adapters["D"].gas_quote == pytest.approx(0.000123)
+
+
+
+def test_lane_c_uses_single_buyer_seed_but_requires_multi_buyer_confirmation():
+    from pumpbot.four_lane_adapters import LaneCAdapter
+
+    lane = LaneCAdapter(
+        stake=0.01, delay_ms=10, confirm_ms=1000,
+        min_signal_buyers=1, min_buyers=2, min_buy_sol=0.5, min_move=0.05,
+    )
+    signal = {
+        "mint": "C-SEED", "signature": "seed", "received_ms": 1000,
+        "slot": 10, "buyer_count": 1, "buyer_wallets": ["w1"],
+        "buy_sol": 0.8, "net_buy_sol": 0.8, "creator_sell": False,
+        "final_price_sol": 1e-8,
+    }
+    assert lane(signal) is None
+    assert "C-SEED" in lane.pending
+
+    confirmation = {
+        **signal, "signature": "confirm", "received_ms": 1500, "slot": 11,
+        "buyer_count": 2, "buyer_wallets": ["w1", "w2"],
+        "buy_sol": 0.8, "net_buy_sol": 0.8, "final_price_sol": 1.06e-8,
+    }
+    intents = list(lane(confirmation) or [])
+    assert len(intents) == 1
+    assert intents[0].side == "buy"
+    assert intents[0].trigger == "high_conviction_confirm"
+
+
+def test_lane_c_timer_expires_unconfirmed_single_buyer_seed():
+    from pumpbot.four_lane_adapters import LaneCAdapter
+
+    adapters = adapters_noop()
+    adapters["C"] = LaneCAdapter(
+        stake=0.01, delay_ms=10, confirm_ms=100,
+        min_signal_buyers=1, min_buyers=2, min_buy_sol=0.5,
+    )
+    observer = FourLanePaperObserver(
+        adapters, {lane: VirtualWallet(lane, 10, gas_quote=0) for lane in "ABCD"},
+        entry_window_seconds=30,
+    )
+    signal = {
+        "mint": "C-SEED", "signature": "seed", "received_ms": 100,
+        "slot": 1, "t_plus": 1, "buyer_count": 1, "buyer_wallets": ["w1"],
+        "buy_sol": 0.8, "net_buy_sol": 0.8, "creator_sell": False,
+        "final_price_sol": 1e-8,
+    }
+    observer.process_transaction(signal, ev(), "seed", 1, 100)
+    assert "C-SEED" in adapters["C"].pending
+    observer.timer_tick(201)
+    assert "C-SEED" not in adapters["C"].pending
+
+    late_confirmation = {
+        **signal, "signature": "late-confirm", "received_ms": 202, "slot": 2,
+        "buyer_count": 2, "buyer_wallets": ["w1", "w2"],
+        "buy_sol": 0.8, "net_buy_sol": 0.8, "final_price_sol": 1.06e-8,
+    }
+    result = observer.process_transaction(
+        late_confirmation, ev(), "late-confirm", 2, 202
+    )
+    assert not any(item["lane"] == "C" for item in result["submitted"])

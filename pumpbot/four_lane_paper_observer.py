@@ -128,6 +128,11 @@ class FourLanePaperObserver:
                     if entry is not None:
                         entry["entry_price"] = outcome.get("price") or entry.get("entry_price")
                         entry["entry_ms"] = outcome.get("fill_ms", received_ms)
+                        entry["tokens"] = outcome.get("token_amount")
+                        entry["cost_quote"] = (
+                            float(outcome.get("quote_amount") or 0.0) +
+                            float(outcome.get("gas_quote") or 0.0)
+                        )
                         entry["order_pending"] = None
                     if rolling_state is not None:
                         rolling_state["buy_pending"] = False
@@ -205,6 +210,15 @@ class FourLanePaperObserver:
             adapter = self.adapters[lane]
             wallet = self.coordinator.wallets[lane]
             expired = wallet.expire_pending(now_ms)
+            # Expire per-mint confirmation candidates even when that mint
+            # receives no more transactions; do not let stale probes accumulate.
+            pending_states = getattr(adapter, "pending", {})
+            confirm_ms = getattr(adapter, "confirm_ms", None)
+            if isinstance(pending_states, dict) and isinstance(confirm_ms, int):
+                for pending_mint, pending_state in list(pending_states.items()):
+                    signal_ms = pending_state.get("signal_ms") if isinstance(pending_state, dict) else None
+                    if isinstance(signal_ms, int) and now_ms - signal_ms > confirm_ms:
+                        pending_states.pop(pending_mint, None)
             if expired and expired["side"] == "buy":
                 getattr(adapter, "entries", {}).pop(expired["mint"], None)
                 rolling_state = getattr(adapter, "pending", {}).get(expired["mint"])
@@ -238,7 +252,7 @@ class FourLanePaperObserver:
     @staticmethod
     def _adapter_snapshot(adapter):
         fields = ("lane", "stake", "delay_ms", "expires_ms", "confirm_ms", "take_profit",
-                  "stop_loss", "max_hold_ms", "min_buyers", "min_buy_sol", "min_move",
+                  "gas_quote", "stop_loss", "max_hold_ms", "min_buyers", "min_signal_buyers", "min_buy_sol", "min_move",
                   "rolling_window_ms", "rolling_min_buyers", "rolling_min_buy_sol",
                   "rolling_min_net_buy_sol", "rolling_max_sell_ratio", "rolling_min_move",
                   "rolling_max_move", "rolling_min_transactions",
@@ -259,7 +273,7 @@ class FourLanePaperObserver:
             if isinstance(value, list): return [decode(v) for v in value]
             return value
         allowed = ("lane", "stake", "delay_ms", "expires_ms", "confirm_ms", "take_profit",
-                   "stop_loss", "max_hold_ms", "min_buyers", "min_buy_sol", "min_move",
+                   "gas_quote", "stop_loss", "max_hold_ms", "min_buyers", "min_signal_buyers", "min_buy_sol", "min_move",
                    "rolling_window_ms", "rolling_min_buyers", "rolling_min_buy_sol",
                    "rolling_min_net_buy_sol", "rolling_max_sell_ratio", "rolling_min_move",
                    "rolling_max_move", "rolling_min_transactions",
