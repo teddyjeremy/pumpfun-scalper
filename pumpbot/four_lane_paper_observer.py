@@ -21,15 +21,25 @@ class FourLanePaperObserver:
     """Run four version-pinned signal adapters against one causal transaction stream."""
 
     REQUIRED_LANES = ("A", "B", "C", "D")
-    SCHEMA_VERSION = 3
+    SCHEMA_VERSION = 4
 
-    def __init__(self, adapters: dict[str, Adapter], wallets: dict[str, VirtualWallet]):
+    def __init__(self, adapters: dict[str, Adapter], wallets: dict[str, VirtualWallet],
+                 entry_window_seconds: float | None = None):
         if set(adapters) != set(self.REQUIRED_LANES) or set(wallets) != set(self.REQUIRED_LANES):
             raise ValueError("observer requires exactly four named lanes: A, B, C, D")
         if any(wallets[k].lane != k for k in self.REQUIRED_LANES):
             raise ValueError("wallet lane identifiers must match observer lanes")
         if not all(callable(adapters[k]) for k in self.REQUIRED_LANES):
             raise ValueError("each lane adapter must be callable")
+        if entry_window_seconds is not None and (
+            isinstance(entry_window_seconds, bool)
+            or not isinstance(entry_window_seconds, (int, float))
+            or not 0 < float(entry_window_seconds) <= 600
+        ):
+            raise ValueError("entry_window_seconds must be between 0 and 600 seconds")
+        self.entry_window_seconds = (
+            float(entry_window_seconds) if entry_window_seconds is not None else None
+        )
         self.adapters = dict(adapters)
         self.coordinator = ForwardPaperExecutionCoordinator(wallets)
         self.sequence = 0
@@ -37,6 +47,28 @@ class FourLanePaperObserver:
         self.last_received_ms = 0
         self.poisoned = False
         self.poison_reason = None
+
+    def _entry_window_allows(self, lane: str, summary: dict) -> bool:
+        """Keep new sniper entries inside the shared launch-age window.
+
+        Existing positions/orders continue to receive updates. Lane C may also
+        finish a confirmation whose first signal arrived inside the window.
+        """
+        if self.entry_window_seconds is None:
+            return True
+        mint = summary.get("mint")
+        adapter = self.adapters[lane]
+        if mint and mint in getattr(adapter, "entries", {}):
+            return True
+        pending = getattr(adapter, "pending", {}).get(mint) if mint else None
+        if lane == "A" and isinstance(pending, dict) and pending.get("buy_pending"):
+            return True
+        if lane == "C" and isinstance(pending, dict) and pending.get("signal_ms") is not None:
+            return True
+        age = summary.get("t_plus")
+        if isinstance(age, bool) or not isinstance(age, (int, float)) or age < 0:
+            return False
+        return float(age) <= self.entry_window_seconds
 
     def process_canonical_transaction(self, events, launches: dict, signature: str,
                                       slot: int, received_ms: int):
@@ -123,6 +155,8 @@ class FourLanePaperObserver:
         # Evaluate each mint summary after this transaction has been consumed.
         for item in summaries:
             for lane in self.REQUIRED_LANES:
+                if not self._entry_window_allows(lane, item):
+                    continue
                 try:
                     intents = self.adapters[lane](item)
                 except Exception as exc:
@@ -239,22 +273,36 @@ class FourLanePaperObserver:
         return {"schema_version": self.SCHEMA_VERSION, "sequence": self.sequence,
                 "last_slot": self.last_slot, "last_received_ms": self.last_received_ms,
                 "poisoned": self.poisoned, "poison_reason": self.poison_reason,
+                "entry_window_seconds": self.entry_window_seconds,
                 "coordinator": self.coordinator.snapshot(),
                 "adapters": {k: self._adapter_snapshot(self.adapters[k]) for k in self.REQUIRED_LANES}}
 
     @classmethod
-    def from_snapshot(cls, state, adapters: dict[str, Adapter]):
+    def from_snapshot(cls, state, adapters: dict[str, Adapter],
+                      entry_window_seconds: float | None = None):
         expected_v1 = {"schema_version", "sequence", "last_slot", "last_received_ms", "coordinator"}
         expected_v2 = expected_v1 | {"poisoned", "poison_reason"}
         expected_v3 = expected_v2 | {"adapters"}
-        if not isinstance(state, dict) or state.get("schema_version") not in (1, 2, cls.SCHEMA_VERSION):
+        expected_v4 = expected_v3 | {"entry_window_seconds"}
+        if not isinstance(state, dict) or state.get("schema_version") not in (1, 2, 3, cls.SCHEMA_VERSION):
             raise ValueError("invalid observer snapshot")
         version = state["schema_version"]
-        expected = expected_v1 if version == 1 else (expected_v2 if version == 2 else expected_v3)
+        expected = (
+            expected_v1 if version == 1 else
+            expected_v2 if version == 2 else
+            expected_v3 if version == 3 else expected_v4
+        )
         if set(state) != expected:
             raise ValueError("invalid observer snapshot fields")
         coordinator = ForwardPaperExecutionCoordinator.from_snapshot(state["coordinator"])
-        obj = cls(adapters, coordinator.wallets)
+        saved_window = state.get("entry_window_seconds") if version >= 4 else entry_window_seconds
+        if entry_window_seconds is not None and version >= 4:
+            if saved_window is None or abs(float(saved_window) - float(entry_window_seconds)) > 1e-9:
+                raise ValueError("observer checkpoint entry window does not match runtime configuration")
+        obj = cls(
+            adapters, coordinator.wallets,
+            entry_window_seconds=saved_window,
+        )
         for name in ("sequence", "last_slot", "last_received_ms"):
             value = state[name]
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
@@ -267,7 +315,7 @@ class FourLanePaperObserver:
                 raise ValueError("quarantine reason missing")
             obj.poisoned = state["poisoned"]
             obj.poison_reason = state["poison_reason"]
-        if version == 3:
+        if version >= 3:
             if set(state["adapters"]) != set(cls.REQUIRED_LANES):
                 raise ValueError("adapter checkpoint lane mismatch")
             for lane in cls.REQUIRED_LANES:

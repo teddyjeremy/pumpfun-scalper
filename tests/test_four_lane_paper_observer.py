@@ -206,14 +206,18 @@ def test_lane_a_rolling_window_and_cooldown_survive_checkpoint():
     assert restored.adapters["A"].reentry_cooldown_ms == 60000
 
 
-def test_adapter_checkpoint_schema_v3_is_required_for_adapter_restore():
+def test_adapter_checkpoint_schema_v4_persists_entry_window():
     from pumpbot.four_lane_adapters import make_default_adapters
-    observer = make_observer(make_default_adapters())
+    adapters = make_default_adapters()
+    wallets = {lane: VirtualWallet(lane, 10, gas_quote=0) for lane in "ABCD"}
+    observer = FourLanePaperObserver(adapters, wallets, entry_window_seconds=30)
     snapshot = observer.snapshot()
-    assert snapshot["schema_version"] == 3
+    assert snapshot["schema_version"] == 4
+    assert snapshot["entry_window_seconds"] == 30
     assert set(snapshot["adapters"]) == set("ABCD")
     restored = FourLanePaperObserver.from_snapshot(snapshot, make_default_adapters())
     assert restored.sequence == observer.sequence
+    assert restored.entry_window_seconds == 30
 
 
 def test_default_multi_buyer_lanes_require_positive_flow_volume_and_no_creator_sell():
@@ -580,3 +584,62 @@ def test_lane_a_two_buyers_enters_at_8_to_15pct_momentum():
     early = {**second, "mint": "TOO_EARLY", "final_price_sol": 1.05e-8}
     assert early_lane(early_first) is None
     assert early_lane(early) is None
+
+
+
+def test_shared_entry_window_blocks_new_entries_after_30_seconds_for_every_lane():
+    def always_buy(lane):
+        return lambda summary: [
+            Intent(lane, summary["mint"], "buy", summary["received_ms"], 1, 1.0)
+        ]
+
+    adapters = {lane: always_buy(lane) for lane in "ABCD"}
+    wallets = {lane: VirtualWallet(lane, 10, gas_quote=0) for lane in "ABCD"}
+    observer = FourLanePaperObserver(adapters, wallets, entry_window_seconds=30)
+    result = observer.process_transaction(
+        {"mint":"M", "signature":"late", "received_ms":100, "t_plus":31},
+        ev(), "late", 1, 100
+    )
+    assert result["submitted"] == []
+    assert all(wallet.pending is None and wallet.position is None for wallet in wallets.values())
+
+
+def test_lane_c_pending_confirmation_can_finish_just_after_entry_window():
+    from pumpbot.four_lane_adapters import LaneCAdapter
+
+    adapters = {
+        "A": lambda _: None,
+        "B": lambda _: None,
+        "C": LaneCAdapter(stake=1.0, delay_ms=10, confirm_ms=1000),
+        "D": lambda _: None,
+    }
+    wallets = {lane: VirtualWallet(lane, 10, gas_quote=0) for lane in "ABCD"}
+    observer = FourLanePaperObserver(adapters, wallets, entry_window_seconds=30)
+    signal = {
+        "mint":"M", "signature":"signal", "received_ms":100, "slot":10,
+        "t_plus":29, "buyer_count":2, "buy_sol":1.0, "net_buy_sol":0.8,
+        "creator_sell":False, "final_price_sol":1e-8,
+    }
+    confirmation = {
+        **signal, "signature":"confirm", "received_ms":200, "slot":11,
+        "t_plus":31, "final_price_sol":1.06e-8,
+    }
+    first = observer.process_transaction(signal, ev(), "signal", 10, 100)
+    assert first["submitted"] == []
+    second = observer.process_transaction(confirmation, ev(), "confirm", 11, 200)
+    assert [item["lane"] for item in second["submitted"]] == ["C"]
+
+
+
+def test_legacy_observer_checkpoint_restores_with_runtime_entry_window():
+    from pumpbot.four_lane_adapters import make_default_adapters
+    wallets = {lane: VirtualWallet(lane, 10, gas_quote=0) for lane in "ABCD"}
+    original = FourLanePaperObserver(make_default_adapters(), wallets)
+    legacy = original.snapshot()
+    legacy["schema_version"] = 3
+    legacy.pop("entry_window_seconds")
+
+    restored = FourLanePaperObserver.from_snapshot(
+        legacy, make_default_adapters(), entry_window_seconds=30
+    )
+    assert restored.entry_window_seconds == 30

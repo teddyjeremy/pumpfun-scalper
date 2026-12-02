@@ -49,6 +49,9 @@ V3_MAX_ENTRY_AGE_SECONDS = int(os.environ.get("SNIPER_V3_MAX_ENTRY_AGE_SECONDS",
 MAX_FEED_AGE_SECONDS = float(os.environ.get("SNIPER_MAX_FEED_AGE_SECONDS", "3.0"))
 if MAX_FEED_AGE_SECONDS <= 0:
     raise ValueError("SNIPER_MAX_FEED_AGE_SECONDS must be positive")
+ENTRY_WINDOW_SECONDS = float(os.environ.get("SNIPER_ENTRY_WINDOW_SECONDS", "30"))
+if not 0 < ENTRY_WINDOW_SECONDS <= 600:
+    raise ValueError("SNIPER_ENTRY_WINDOW_SECONDS must be between 0 and 600")
 
 
 @dataclass
@@ -102,7 +105,10 @@ class Sniper:
             lane: VirtualWallet(lane, FOUR_LANE_START_WALLET_SOL, gas_quote=four_lane_gas_sol)
             for lane in "ABCD"
         }
-        self.four_lane_observer = FourLanePaperObserver(four_adapters, four_wallets)
+        self.four_lane_observer = FourLanePaperObserver(
+            four_adapters, four_wallets, entry_window_seconds=ENTRY_WINDOW_SECONDS
+        )
+        self.j.log(f"Four-lane sniper entry window: first {ENTRY_WINDOW_SECONDS:.1f}s after launch")
         self.audit_issue_events = 0
         self.stale_transaction_skips = 0
         self.launches: dict[str, Launch] = {}
@@ -446,7 +452,10 @@ class Sniper:
         restore_lane(self.v2_lane,lanes["v2_lane"])
         restore_lane(self.v3_lane,lanes["v3_lane"])
         if "four_lane_observer" in state:
-            self.four_lane_observer = FourLanePaperObserver.from_snapshot(state["four_lane_observer"], self.four_lane_observer.adapters)
+            self.four_lane_observer = FourLanePaperObserver.from_snapshot(
+                state["four_lane_observer"], self.four_lane_observer.adapters,
+                entry_window_seconds=ENTRY_WINDOW_SECONDS,
+            )
         self.j.log("Restored paper lane state snapshot; event replay across partial callback boundaries remains quarantined by dispatch ledger.")
 
     def _trade_launch(self, c: Launch, ev: dict, signature: str, price: float, t: int):
