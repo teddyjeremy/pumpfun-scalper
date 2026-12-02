@@ -60,7 +60,8 @@ class VirtualWallet:
         if resolved_ms is not None: record["resolved_ms"]=resolved_ms
         if reason: record["reason"]=reason
 
-    def event(self, ev: dict, received_ms: int, slot: int, signature: str=""):
+    def event(self, ev: dict, received_ms: int, slot: int, signature: str="", *,
+              trust_received_time: bool = False):
         i=self.pending
         if not i or ev.get("mint")!=i.mint: return None
         deadline=i.created_ms+i.delay_ms+i.expires_ms
@@ -75,7 +76,7 @@ class VirtualWallet:
         # Chain time must also be after the order became eligible. This prevents
         # delayed block recovery from turning already-mined transactions into fills.
         event_timestamp = ev.get("timestamp")
-        if event_timestamp is not None:
+        if not trust_received_time and event_timestamp is not None:
             if (isinstance(event_timestamp, bool) or not isinstance(event_timestamp, (int, float))
                     or not math.isfinite(event_timestamp) or event_timestamp <= 0
                     or event_timestamp * 1000 < i.created_ms + i.delay_ms):

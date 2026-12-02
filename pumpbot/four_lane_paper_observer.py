@@ -84,7 +84,8 @@ class FourLanePaperObserver:
             summary["received_ms"] = received_ms
         return self.process_transaction(summaries, events, signature, slot, received_ms)
 
-    def process_transaction(self, summary, events, signature: str, slot: int, received_ms: int):
+    def process_transaction(self, summary, events, signature: str, slot: int, received_ms: int,
+                            *, trust_received_time: bool = False):
         if self.poisoned:
             raise RuntimeError(f"observer is quarantined after prior adapter failure: {self.poison_reason}")
         summaries = [summary] if isinstance(summary, dict) else summary
@@ -100,7 +101,10 @@ class FourLanePaperObserver:
             raise ValueError("observer refuses nonchronological input")
 
         # Apply the transaction once, regardless of how many mint summaries it contains.
-        result = self.coordinator.process_transaction(events, signature, slot, received_ms)
+        result = self.coordinator.process_transaction(
+            events, signature, slot, received_ms,
+            trust_received_time=trust_received_time,
+        )
         if result.get("status") == "applied":
             # Reconcile strategy state only from confirmed virtual-wallet outcomes.
             # This prevents phantom entries when a buy expires/rejects and prevents

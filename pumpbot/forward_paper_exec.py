@@ -31,7 +31,8 @@ class ForwardPaperExecutionCoordinator:
         canonical=json.dumps(events,sort_keys=True,separators=(",",":"),default=str)
         return hashlib.sha256(canonical.encode()).hexdigest()
 
-    def process_transaction(self, events, signature: str, slot: int, received_ms: int):
+    def process_transaction(self, events, signature: str, slot: int, received_ms: int, *,
+                            trust_received_time: bool = False):
         if not signature or not isinstance(signature,str):
             raise ValueError("transaction signature required")
         if isinstance(slot,bool) or not isinstance(slot,int) or slot<=0:
@@ -53,7 +54,10 @@ class ForwardPaperExecutionCoordinator:
         outcomes=[]
         for kind,event in payload:
             for lane,wallet in self.wallets.items():
-                result=wallet.event(event,received_ms,slot,signature)
+                result=wallet.event(
+                    event, received_ms, slot, signature,
+                    trust_received_time=trust_received_time,
+                )
                 if result is not None:
                     outcomes.append({"lane":lane,"kind":kind,**result})
         self.signatures[signature]=digest
