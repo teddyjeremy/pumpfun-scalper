@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit, urlunsplit
 
 
 def _f(name, default):
@@ -33,6 +34,27 @@ def _list(name, default):
     if v in (None, ""):
         return list(default)
     return [x.strip() for x in v.split(",") if x.strip()]
+
+
+def _websocket_url(value: str) -> str:
+    """Normalize provider HTTP endpoint URLs to their WebSocket schemes.
+
+    QuickNode commonly displays an HTTPS endpoint alongside its WSS equivalent.
+    Accepting the HTTPS form here avoids repeatedly reconnecting with InvalidURI.
+    """
+    try:
+        parts = urlsplit(value.strip())
+        scheme = {"http": "ws", "https": "wss"}.get(parts.scheme.lower(), parts.scheme.lower())
+        if scheme not in ("ws", "wss") or not parts.hostname:
+            raise ValueError
+        if parts.username or parts.password or parts.fragment:
+            raise ValueError
+        return urlunsplit((scheme, parts.netloc, parts.path, parts.query, ""))
+    except (TypeError, ValueError):
+        raise ValueError(
+            "FEED_WS_URLS entries must be valid ws:// or wss:// URLs "
+            "(https:// and http:// provider URLs are accepted and converted automatically)"
+        ) from None
 
 
 SECRET_ENV_NAMES = ("WALLET_PRIVATE_KEY", "RPC_HTTP_URL", "FEED_WS_URLS", "SEND_RPC_URLS", "JITO_URL",
@@ -110,7 +132,7 @@ class Config:
         c = cls()
         c.mode = os.environ.get("MODE", "paper").strip().lower()
         c.data_dir = os.environ.get("DATA_DIR", c.data_dir)
-        c.feed_ws_urls = _list("FEED_WS_URLS", c.feed_ws_urls)
+        c.feed_ws_urls = [_websocket_url(u) for u in _list("FEED_WS_URLS", c.feed_ws_urls)]
         c.rpc_http_url = os.environ.get("RPC_HTTP_URL") or c.rpc_http_url
         c.send_rpc_urls = _list("SEND_RPC_URLS", [])
         c.jito_url = os.environ.get("JITO_URL", "")
