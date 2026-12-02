@@ -88,3 +88,20 @@ def test_quality_gate_rejects_poisoned_or_erroring_observer():
     errors = quality_errors(recovery_report(), processed_dispatches(), report)
     assert any("callback errors" in item for item in errors)
     assert any("poisoned" in item for item in errors)
+
+
+
+def test_quality_gate_warns_on_feed_disconnects_and_conflicting_payloads():
+    warnings = quality_warnings(
+        {},
+        [
+            {"status": "disconnected"} for _ in range(12)
+        ] + [
+            {"status": "conflicting_duplicate_signature"} for _ in range(3)
+        ] + [
+            {"status": "signature_payload_upgraded"} for _ in range(2)
+        ],
+    )
+    assert any("12 websocket disconnects" in item for item in warnings)
+    assert any("3 conflicting decoded payloads" in item for item in warnings)
+    assert any("2 empty notifications were upgraded" in item for item in warnings)
