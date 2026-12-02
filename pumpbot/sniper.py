@@ -317,6 +317,11 @@ class Sniper:
             self._persist_state()
             return None
 
+        discovery_deadline = self.started + DISCOVERY_SECONDS
+        eligible_launches = {
+            mint: launch for mint, launch in self.launches.items()
+            if int(self.started) <= int(launch.created_at) <= int(discovery_deadline)
+        }
         # Preserve the exact timely processed payloads so future strategy replays
         # do not depend on the slower confirmed-block audit queue.
         self.j.write("sniper_processed_events", {
@@ -337,11 +342,6 @@ class Sniper:
         })
         # Timer state is advanced on the same decision clock used by the observer.
         self.four_lane_observer.timer_tick(decision_received_ms)
-        discovery_deadline = self.started + DISCOVERY_SECONDS
-        eligible_launches = {
-            mint: launch for mint, launch in self.launches.items()
-            if int(self.started) <= int(launch.created_at) <= int(discovery_deadline)
-        }
         result = self.four_lane_observer.process_canonical_transaction(
             events, eligible_launches, str(signature), slot, decision_received_ms
         )
