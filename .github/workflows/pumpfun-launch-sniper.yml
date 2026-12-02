@@ -28,7 +28,7 @@ jobs:
       MODE: paper
       DATA_DIR: ./data
       HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
-      # Helius Atlas WebSocket endpoint. Feed supports parallel, deduplicated sources.
+      # Helius standard WebSocket endpoint (LaserStream-backed). Feed supports parallel, deduplicated sources.
       # Add SECONDARY_FEED_WS_URL as a repository Actions secret containing a full
       # independent provider WSS URL to enable true provider failover.
       FEED_WS_URLS: wss://mainnet.helius-rpc.com/?api-key=${{ secrets.HELIUS_API_KEY }},${{ secrets.SECONDARY_FEED_WS_URL }}
