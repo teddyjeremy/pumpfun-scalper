@@ -332,6 +332,7 @@ class Sniper:
                 round(processing_feed_age_seconds, 6)
                 if processing_feed_age_seconds is not None else None
             ),
+            "eligible_mints": sorted(eligible_launches),
             "events": [{"kind": kind, "event": event} for kind, event in events],
         })
         # Timer state is advanced on the same decision clock used by the observer.
