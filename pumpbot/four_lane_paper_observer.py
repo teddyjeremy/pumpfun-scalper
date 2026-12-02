@@ -273,7 +273,7 @@ class FourLanePaperObserver:
             if isinstance(value, list): return [decode(v) for v in value]
             return value
         allowed = ("lane", "stake", "delay_ms", "expires_ms", "confirm_ms", "take_profit",
-                   "gas_quote", "stop_loss", "max_hold_ms", "min_buyers", "min_buy_sol", "min_move",
+                   "gas_quote", "stop_loss", "max_hold_ms", "min_buyers", "min_signal_buyers", "min_buy_sol", "min_move",
                    "rolling_window_ms", "rolling_min_buyers", "rolling_min_buy_sol",
                    "rolling_min_net_buy_sol", "rolling_max_sell_ratio", "rolling_min_move",
                    "rolling_max_move", "rolling_min_transactions",
