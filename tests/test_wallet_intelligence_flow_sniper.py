@@ -119,9 +119,11 @@ def test_selected_wallet_strategy_dispatches_from_timely_processed_feed():
             self.calls.append((value, observed_at))
             return {"decision": "signal", "reason": "multi_buyer_positive_flow"}
 
+    import queue
     bot = Sniper.__new__(Sniper)
     bot.j = Journal()
     bot.wallet_intelligence_runner = Runner()
+    bot.wallet_intelligence_queue = queue.Queue()
     bot.launches = {
         "mint": Launch(mint="mint", created_at=100, creator="creator",
                        symbol="TEST", name="Test", create_signature="create")
@@ -138,7 +140,8 @@ def test_selected_wallet_strategy_dispatches_from_timely_processed_feed():
     ]
     count = bot._dispatch_wallet_intelligence_processed(events, "sig", 50, 101.2, 101.25, bot.launches)
     assert count == 1
-    summary, observed_at = bot.wallet_intelligence_runner.calls[0]
+    assert bot.wallet_intelligence_runner.calls == []
+    summary, observed_at = bot.wallet_intelligence_queue.get_nowait()
     assert summary["buyer_count"] == 2
     assert summary["wallet_buy_sol"] == {"buyer-a": 0.7, "buyer-b": 0.6}
     assert summary["source_mode"] == "processed_websocket"
