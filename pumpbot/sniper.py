@@ -22,6 +22,7 @@ from .paper_lane_state import PaperLaneStateStore, snapshot_lane, restore_lane
 from .four_lane_paper_observer import FourLanePaperObserver
 from .four_lane_adapters import make_default_adapters
 from .live_exec_sim import VirtualWallet
+from .wallet_intelligence_flow_sniper import WalletIntelligence, WalletIntelligenceFlowSniper, WalletIntelligencePaperRunner
 
 DISCOVERY_SECONDS = int(os.environ.get("SNIPER_DISCOVERY_SECONDS", "3600"))
 TAIL_SECONDS = int(os.environ.get("SNIPER_TAIL_SECONDS", "600"))
@@ -85,6 +86,23 @@ class Sniper:
         self.cfg = cfg
         self.started = time.time()
         self.j = Journal(cfg.data_dir, "sniper")
+        wallet_db = os.path.join(cfg.data_dir, "wallet_intelligence.sqlite")
+        wallet_engine = WalletIntelligenceFlowSniper(
+            WalletIntelligence(wallet_db),
+            min_reserve_sol=float(os.environ.get("SNIPER_MIN_RESERVE_SOL", "1.0")),
+            stake_sol=STAKE_USD / SOL_USD,
+            signal_window_s=ENTRY_CONFIRM_SECONDS,
+            min_confirmation_buy_sol=V2_CONFIRMATION_MIN_BUY_SOL,
+            min_confirmation_move=V2_CONFIRMATION_MIN_INTRA_MOVE,
+            min_execution_buy_sol=float(os.environ.get("SNIPER_MIN_EXECUTION_BUY_SOL", "1.0")),
+        )
+        self.wallet_intelligence_runner = WalletIntelligencePaperRunner(
+            wallet_engine, wallet_db,
+            execution_delay_s=float(os.environ.get("SNIPER_EXECUTION_DELAY_SECONDS", "0.5")),
+            take_profit=TAKE_PROFIT, stop_loss=STOP_LOSS,
+            max_hold_s=MAX_HOLD_SECONDS,
+            gas_sol=(ROUND_TRIP_GAS_USD / SOL_USD),
+        )
         self.j.log(f"Paper wallet conversion snapshot: SOL/USD=${SOL_USD:.6f}; stake=${STAKE_USD:.2f}; starting wallet=${START_WALLET_USD:.2f}")
         self.event_audit = EventIntegrityAudit()
         # Charge half of the configured round-trip network/gas budget at each side.
@@ -534,7 +552,13 @@ class Sniper:
             )
             self.j.write("sniper_transactions", tx_summary)
             if feed_is_fresh:
-                self.v2_lane.process(tx_summary)  # selected signal-confirmation-execution strategy only.
+                wi_result = self.wallet_intelligence_runner.process(tx_summary, observed_at=processing_at)
+                self.j.write("sniper_wallet_intelligence", {
+                    "mint": tx_summary.get("mint"), "signature": tx_summary.get("signature"),
+                    "slot": tx_summary.get("slot"), "observed_at_epoch": round(processing_at, 6),
+                    **wi_result,
+                })
+                self.v2_lane.process(tx_summary)  # retained as a diagnostic comparator; not the selected engine.
         # Canonical recovery is retained for audit/research, but it must not
         # gate or replay the processed-websocket four-lane paper observer.
         self.j.write("sniper_four_lane_confirmed_audit", {
