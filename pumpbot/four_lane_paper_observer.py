@@ -172,6 +172,8 @@ class FourLanePaperObserver:
             if wallet.pending is not None: return "wallet_order_already_pending"
             if getattr(adapter, "open_mint", None) is not None or wallet.position is not None:
                 return "portfolio_position_open"
+            if mint in pending and isinstance(pending[mint], dict) and pending[mint].get("signal_ms") is not None:
+                return "candidate_recorded_but_no_confirmation_path"
             if buyers < adapter.min_buyers: return "same_transaction_buyers_below_minimum"
             if buy_sol < adapter.min_buy_sol: return "same_transaction_gross_buy_below_minimum"
             if net <= 0: return "same_transaction_net_flow_not_positive"
