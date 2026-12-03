@@ -22,13 +22,13 @@ def processed_dispatches():
     return [
         {
             "signature": "sig-1",
-            "signature": "sig-2",
             "source_mode": "processed_websocket",
             "execution_status": "applied",
             "feed_age_seconds": 1.2,
             "processing_feed_age_seconds": 1.3,
         },
         {
+            "signature": "sig-2",
             "source_mode": "processed_websocket",
             "execution_status": "applied",
             "feed_age_seconds": 2.0,
