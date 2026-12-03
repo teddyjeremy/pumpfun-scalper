@@ -34,15 +34,23 @@ def _fee_bps(event: dict) -> tuple[int, int]:
     return int(event.get("fee_bps") or 0), int(event.get("creator_fee_bps") or 0)
 
 
-def _load_dataset(data_dir: str) -> tuple[list[dict], dict, dict, dict]:
-    trades = read_jsonl(os.path.join(data_dir, "sniper_v2_trades_sniper.jsonl"))
+def _load_dataset(
+    data_dir: str,
+    candidate_file: str = "sniper_v2_trades_sniper.jsonl",
+    min_entry_buy_sol: float | None = 1.0,
+) -> tuple[list[dict], dict, dict, dict]:
+    trades = read_jsonl(os.path.join(data_dir, candidate_file))
     transactions = read_jsonl(os.path.join(data_dir, "sniper_transactions_sniper.jsonl"))
     tape = read_jsonl(os.path.join(data_dir, "sniper_tape_block_ordered_sniper.jsonl"))
     launches = {
         row["mint"]: row for row in read_jsonl(os.path.join(data_dir, "sniper_launches_sniper.jsonl"))
         if row.get("mint")
     }
-    candidates = [t for t in trades if float(t.get("entry_buy_sol") or 0.0) >= 1.0]
+    candidates = [
+        t for t in trades
+        if min_entry_buy_sol is None
+        or float(t.get("entry_buy_sol") or 0.0) >= min_entry_buy_sol
+    ]
     candidate_mints = {str(t["mint"]) for t in candidates}
 
     tx_lookup = {}
@@ -117,9 +125,16 @@ def _load_dataset(data_dir: str) -> tuple[list[dict], dict, dict, dict]:
         if event is None:
             candidate_rows.append({**trade, "_missing_entry_event": True})
             continue
-        if int(trade.get("entry_sequence") or -1) != event["sequence"]:
+        recorded_sequence = trade.get("entry_sequence")
+        if recorded_sequence is not None and int(recorded_sequence) != event["sequence"]:
             raise ValueError(f"entry sequence mismatch for {trade.get('symbol')} / {trade['mint']}")
-        candidate_rows.append({**trade, "_missing_entry_event": False})
+        # Older transaction-lane ledgers did not persist the global sequence.
+        # Resolve it from the exact (mint, signature) transaction index instead
+        # of guessing from second-resolution timestamps.
+        candidate_rows.append({
+            **trade, "entry_sequence": event["sequence"],
+            "_missing_entry_event": False,
+        })
 
     candidate_rows.sort(key=lambda t: (
         int(t.get("entry_sequence") or 0), str(t.get("mint") or "")
@@ -200,10 +215,17 @@ def simulate_dataset(
     max_hold_seconds: float = DEFAULT_MAX_HOLD_SECONDS,
     max_formula_error: float = MAX_FORMULA_ERROR,
     source_complete: bool = True,
+    candidate_file: str = "sniper_v2_trades_sniper.jsonl",
+    min_entry_buy_sol: float | None = 1.0,
 ) -> dict:
     if min(sol_usd, wallet_usd, stake_usd) <= 0 or gas_usd < 0 or delay_seconds < 0 or entry_timeout_seconds <= 0:
         raise ValueError("invalid wallet, stake, SOL price, gas, or delay")
-    candidates, timeline, event_index, launches = _load_dataset(data_dir)
+    if min_entry_buy_sol is not None and min_entry_buy_sol < 0:
+        raise ValueError("minimum entry buy volume cannot be negative")
+    candidates, timeline, event_index, launches = _load_dataset(
+        data_dir, candidate_file=candidate_file,
+        min_entry_buy_sol=min_entry_buy_sol,
+    )
     candidate_by_seq = {}
     candidate_ledger = []
     for trade in candidates:
@@ -628,10 +650,14 @@ def build_event_simulation(data_dirs: dict[str, str], out_dir: str, **kwargs) ->
     report = {
         "model": "event-driven executable-value single-wallet historical replay",
         "research_only": True,
+        "candidate_source": {
+            "file": candidate_file,
+            "minimum_entry_buy_sol": min_entry_buy_sol,
+        },
         "sessions": {label: result["summary"] for label, result in results.items()},
         "pooled_sessions": combined,
         "method": [
-            "Use the existing V2 three-transaction candidate records and fixed >=1 SOL execution-transaction buy-volume gate; no signal threshold retuning.",
+            f"Use candidate records from {candidate_file}; minimum execution-transaction buy volume gate is {min_entry_buy_sol!r} SOL. Candidate generation is unchanged by this replay.",
             "Merge candidate-mint transaction streams using recorded global observation_sequence and observed_at_epoch, not guessed timestamp ordering; reject timestamp or slot regressions against the sequence.",
             "Wait the configured response delay, then require a complete transaction in a strictly later slot for entry and exit; cancel an unfilled entry after the configured order timeout.",
             "Buy after the final event of the eligible entry transaction using exact integer Pump curve quotes and observed entry fee rates.",
