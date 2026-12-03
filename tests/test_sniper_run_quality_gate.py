@@ -123,3 +123,17 @@ def test_quality_gate_rejects_dispatch_without_exact_payload_and_count_mismatch(
     )
     assert any("lack exact event journal rows" in item for item in errors)
     assert any("does not match dispatch journal" in item for item in errors)
+
+
+def test_quality_gate_rejects_processed_event_dispatch_clock_mismatch():
+    rows = processed_dispatches()
+    events = [
+        {"signature": "sig-1", "decision_received_ms": 1000},
+        {"signature": "sig-2", "decision_received_ms": 2000},
+    ]
+    assert any(
+        "disagree with exact processed-event decision timestamps" in item
+        for item in quality_errors(
+            recovery_report(), rows, {**observer_report(), "applied_transactions": 2}, events
+        )
+    )
