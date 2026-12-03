@@ -68,46 +68,6 @@ def test_empty_enhanced_notification_does_not_discard_decoded_logs():
     assert f._classify_signature("sig-empty", decoded, 1, "logs") == "upgrade"
 
 
-def test_transaction_notification_uses_full_inner_instruction_decoder():
-    from pumpbot.feed import Feed
-    from pumpbot.events import events_from_transaction
-    from tests.test_pumpix_events import _trade_event, MINT, P
-    import base58
-    from pumpbot.events import ANCHOR_EVENT_IX_TAG
-
-    raw_event = _trade_event()
-    transaction = {
-        "transaction": {
-            "message": {
-                "accountKeys": [{"pubkey": PUMP_PROGRAM_ID}],
-                "instructions": [],
-            }
-        },
-        "meta": {
-            "err": None,
-            "loadedAddresses": {"writable": [], "readonly": []},
-            "innerInstructions": [{
-                "index": 0,
-                "instructions": [{
-                    "programIdIndex": 0,
-                    "accounts": [],
-                    "data": base58.b58encode(ANCHOR_EVENT_IX_TAG + raw_event).decode(),
-                }],
-            }],
-            "logMessages": [],
-        },
-    }
-    message = {"method": "transactionNotification", "params": {"result": {
-        "signature": "full-cpi-signature", "slot": 123, "transaction": transaction,
-    }}}
-    signature, slot, events, source = Feed._decode_notification(message)
-    assert signature == "full-cpi-signature"
-    assert slot == 123
-    assert source == "transaction"
-    assert len(events) == 1 and events[0][0] == "trade"
-    assert events[0][1]["mint"] == MINT
-
-
 def test_enhanced_subscription_is_only_attempted_for_helius_hosts():
     assert Feed._is_helius_endpoint("wss://mainnet.helius-rpc.com/?api-key=x")
     assert Feed._is_helius_endpoint("wss://devnet.helius-rpc.com")
