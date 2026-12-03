@@ -57,6 +57,7 @@ jobs:
           test -s ./source/data/sol_usd_snapshot.json
           test -s ./source/data/sniper_transactions_sniper.jsonl
           test -s ./source/data/sniper_canonical_events_sniper.jsonl
+          test -s ./source/data/sniper_launches_sniper.jsonl
           test -s ./source/data/sniper_four_lane_dispatch_sniper.jsonl
       - name: Replay all four lanes with production rules
         env:
