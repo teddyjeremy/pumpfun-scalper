@@ -102,8 +102,6 @@ jobs:
               raise SystemExit("SMOKE FAILED: no Helius websocket connection was recorded.")
           if decoded < 1:
               raise SystemExit("SMOKE FAILED: no decoded Pump.fun event reached the observer.")
-          if not txs:
-              raise SystemExit("SMOKE FAILED: no canonical launch transaction summary was produced; do not start the 1-hour run.")
           decisions = rows(wallet_decisions)
           processed_decisions = [x for x in decisions if x.get("source_mode") == "processed_websocket"]
           if not processed_txs or not processed_decisions:
