@@ -433,6 +433,8 @@ def test_timer_expires_unfilled_buy_without_waiting_for_another_trade():
     observer.timer_tick(103)
     assert wallet.pending is None
     assert wallet.orders[-1]["status"] == "expired"
+    assert observer.diagnostics["A"]["buy_expired"] == 1
+    assert observer.diagnostics["A"]["gate_rejections"]["buy_order_expired_by_timer"] == 1
 
 
 def test_lane_d_locks_all_buyers_from_a_losing_signal_and_blocks_reentry():
