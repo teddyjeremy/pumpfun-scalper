@@ -1,15 +1,9 @@
 #!/usr/bin/env python3
-"""Causal four-lane replay using websocket-observed receive times.
+"""Replay exact processed-websocket transactions actually applied by the observer.
 
-Unlike sniper_four_lane_replay.py, which replays only transactions that made it
-through confirmed-block recovery, this diagnostic replays every transaction for
-which the original processed websocket notification was recorded and whose
-source-feed age was within the configured freshness bound. Canonical event
-payloads supply reserves and wallet attribution; websocket receive timestamps
-supply the decision-availability clock.
-
-This is an offline counterfactual diagnostic. It does not change production
-dispatch, bypass confirmation, sign transactions, or submit anything.
+The processed-event journal preserves payloads and decision timestamps; the dispatch
+journal proves the observer applied each transaction. Both are required for this
+production-path replay. Virtual reserve fills remain reference fills, not chain fills.
 """
 from __future__ import annotations
 
@@ -255,8 +249,10 @@ def load_processed_event_candidates(
         journal_decision_ms = int(row.get("decision_received_ms") or 0)
         dispatch_decision_ms = int(dispatch.get("dispatch_received_ms") or 0)
         if not journal_decision_ms or journal_decision_ms != dispatch_decision_ms:
-            skipped["processed_dispatch_clock_mismatch"] += 1
-            continue
+            raise ValueError(
+                f"Processed-event and applied-dispatch decision clocks disagree for {signature}; "
+                "refusing a non-identical replay."
+            )
         decision_received_ms = dispatch_decision_ms
         source_age = row.get("source_feed_age_seconds")
         processing_age = row.get("processing_feed_age_seconds")
@@ -526,7 +522,7 @@ def replay(
         },
         "signal_diagnostics": signal_diagnostics(candidates, entry_window_seconds=30),
         "paper_only": True,
-        "replay_model": "causal four-lane replay over source-feed-fresh websocket-observed transactions",
+        "replay_model": "causal four-lane replay over exact processed-websocket transactions applied by the observer",
         "signal_clock": signal_clock,
         "event_payload_source": event_payload_source,
         "replay_provenance": (
