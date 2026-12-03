@@ -628,6 +628,9 @@ def _longest_loss_streak(pnls: list[float]) -> int:
 
 def build_event_simulation(data_dirs: dict[str, str], out_dir: str, **kwargs) -> dict:
     """Run each observation independently, then report a pooled (not continuous-wallet) total."""
+    # Keep report metadata aligned with the exact candidate inputs passed to each session.
+    candidate_file = kwargs.get("candidate_file", "sniper_v2_trades_sniper.jsonl")
+    min_entry_buy_sol = kwargs.get("min_entry_buy_sol", 1.0)
     results = {}
     for label, data_dir in data_dirs.items():
         results[label] = simulate_dataset(
