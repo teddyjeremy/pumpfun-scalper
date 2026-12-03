@@ -106,7 +106,8 @@ def test_delayed_exact_curve_entry_exit_and_restart(tmp_path):
     assert restored.process(eligible)["decision"] == "paper_exit_filled"
     assert restored.position is None
 
-def test_selected_wallet_strategy_dispatches_from_timely_processed_feed():
+def test_selected_wallet_strategy_dispatches_from_timely_processed_feed(monkeypatch):
+    monkeypatch.setenv("SNIPER_SOL_USD", "150")
     from pumpbot.sniper import Launch, Sniper
 
     class Journal:
@@ -149,7 +150,8 @@ def test_selected_wallet_strategy_dispatches_from_timely_processed_feed():
     assert any(name == "sniper_wallet_intelligence_transactions" for name, _ in bot.j.records)
 
 
-def test_selected_wallet_strategy_rejects_stale_processed_transactions():
+def test_selected_wallet_strategy_rejects_stale_processed_transactions(monkeypatch):
+    monkeypatch.setenv("SNIPER_SOL_USD", "150")
     from pumpbot.sniper import Launch, Sniper
 
     class Journal:
