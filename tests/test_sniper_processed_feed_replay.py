@@ -264,3 +264,22 @@ def test_processed_feed_replay_rejects_applied_dispatch_without_exact_event_row(
     }])
     with pytest.raises(FileNotFoundError):
         load_processed_event_candidates(str(data), 3.0)
+
+
+def test_processed_feed_replay_rejects_event_dispatch_clock_mismatch(tmp_path):
+    import pytest
+    from scripts.sniper_processed_feed_replay import load_processed_event_candidates
+
+    data = tmp_path / "data"
+    data.mkdir()
+    _write_jsonl(data / "sniper_processed_events_sniper.jsonl", [{
+        "signature": "sig", "slot": 1, "source_received_at_epoch": 1000.0,
+        "decision_received_ms": 1000000, "source_feed_age_seconds": 0.5,
+        "processing_feed_age_seconds": 0.6, "eligible_mints": [], "events": [],
+    }])
+    _write_jsonl(data / "sniper_four_lane_dispatch_sniper.jsonl", [{
+        "signature": "sig", "source_mode": "processed_websocket",
+        "execution_status": "applied", "dispatch_received_ms": 1000001,
+    }])
+    with pytest.raises(ValueError, match="decision clocks disagree"):
+        load_processed_event_candidates(str(data), 3.0)
