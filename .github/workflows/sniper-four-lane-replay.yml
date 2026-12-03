@@ -4,8 +4,15 @@ on:
   pull_request:
     paths:
       - pumpbot/four_lane_paper_observer.py
+      - pumpbot/four_lane_adapters.py
+      - pumpbot/forward_paper_exec.py
+      - pumpbot/live_exec_sim.py
+      - pumpbot/transaction_intel.py
       - pumpbot/sniper.py
       - scripts/sniper_four_lane_replay.py
+      - scripts/sniper_processed_feed_replay.py
+      - tests/test_four_lane_paper_observer.py
+      - tests/test_sniper_four_lane_replay.py
       - .github/workflows/sniper-four-lane-replay.yml
   workflow_dispatch:
     inputs:
@@ -52,10 +59,13 @@ jobs:
           test -s ./source/data/sol_usd_snapshot.json
           test -s ./source/data/sniper_transactions_sniper.jsonl
           test -s ./source/data/sniper_canonical_events_sniper.jsonl
+          test -s ./source/data/sniper_launches_sniper.jsonl
           test -s ./source/data/sniper_four_lane_dispatch_sniper.jsonl
       - name: Replay all four lanes with production rules
         env:
           SNIPER_ENTRY_WINDOW_SECONDS: "30"
+          SNIPER_REPLAY_SOURCE_RUN_ID: ${{ github.event.inputs.source_run_id || '46882242576' }}
+          SNIPER_REPLAY_ARTIFACT_NAME: ${{ github.event.inputs.artifact_name || 'pumpfun-launch-sniper-27' }}
           SNIPER_TAKE_PROFIT: "0.20"
           SNIPER_STOP_LOSS: "0.12"
           SNIPER_MAX_HOLD_SECONDS: "30"
@@ -63,11 +73,30 @@ jobs:
           python -m scripts.sniper_four_lane_replay \
             --data-dir ./source/data \
             --out ./source/report
-      - name: Upload corrected four-lane replay
+      - name: Replay all four lanes over processed-feed candidates
+        env:
+          SNIPER_REPLAY_SOURCE_RUN_ID: ${{ github.event.inputs.source_run_id || '46882242576' }}
+          SNIPER_REPLAY_ARTIFACT_NAME: ${{ github.event.inputs.artifact_name || 'pumpfun-launch-sniper-27' }}
+        run: |
+          if [ ! -s ./source/data/sniper_processed_events_sniper.jsonl ]; then
+            echo "::notice::Skipping production processed-feed replay: this historical artifact predates the exact processed-event journal. Recovery fallback is intentionally not used."
+            exit 0
+          fi
+          python scripts/sniper_processed_feed_replay.py \
+            --data-dir ./source/data \
+            --out ./source/report \
+            --max-feed-age-seconds 3 \
+            --entry-delay-ms 300 \
+            --take-profit 0.20 \
+            --stop-loss 0.12 \
+            --max-hold-ms 30000
+      - name: Upload both four-lane replay reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: sniper-four-lane-replay-${{ github.event.inputs.source_run_id || '46882242576' }}
-          path: ./source/report/four_lane_forward_replay.json
+          name: sniper-four-lane-replays-${{ github.event.inputs.source_run_id || '46882242576' }}
+          path: |
+            ./source/report/four_lane_forward_replay.json
+            ./source/report/four_lane_processed_feed_replay.json
           if-no-files-found: warn
           retention-days: 14

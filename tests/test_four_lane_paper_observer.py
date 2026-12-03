@@ -206,14 +206,15 @@ def test_lane_a_rolling_window_and_cooldown_survive_checkpoint():
     assert restored.adapters["A"].reentry_cooldown_ms == 60000
 
 
-def test_adapter_checkpoint_schema_v4_persists_entry_window():
+def test_adapter_checkpoint_schema_v5_persists_entry_window_and_diagnostics():
     from pumpbot.four_lane_adapters import make_default_adapters
     adapters = make_default_adapters()
     wallets = {lane: VirtualWallet(lane, 10, gas_quote=0) for lane in "ABCD"}
     observer = FourLanePaperObserver(adapters, wallets, entry_window_seconds=30)
     snapshot = observer.snapshot()
-    assert snapshot["schema_version"] == 4
+    assert snapshot["schema_version"] == 5
     assert snapshot["entry_window_seconds"] == 30
+    assert set(snapshot["diagnostics"]) == set("ABCD")
     assert set(snapshot["adapters"]) == set("ABCD")
     restored = FourLanePaperObserver.from_snapshot(snapshot, make_default_adapters())
     assert restored.sequence == observer.sequence
@@ -432,6 +433,8 @@ def test_timer_expires_unfilled_buy_without_waiting_for_another_trade():
     observer.timer_tick(103)
     assert wallet.pending is None
     assert wallet.orders[-1]["status"] == "expired"
+    assert observer.diagnostics["A"]["buy_expired"] == 1
+    assert observer.diagnostics["A"]["gate_rejections"]["buy_order_expired_by_timer"] == 1
 
 
 def test_lane_d_locks_all_buyers_from_a_losing_signal_and_blocks_reentry():
@@ -644,6 +647,7 @@ def test_legacy_observer_checkpoint_restores_with_runtime_entry_window():
     legacy = original.snapshot()
     legacy["schema_version"] = 3
     legacy.pop("entry_window_seconds")
+    legacy.pop("diagnostics")
 
     restored = FourLanePaperObserver.from_snapshot(
         legacy, make_default_adapters(), entry_window_seconds=30
@@ -764,3 +768,120 @@ def test_lane_c_timer_expires_unconfirmed_single_buyer_seed():
         late_confirmation, ev(), "late-confirm", 2, 202
     )
     assert not any(item["lane"] == "C" for item in result["submitted"])
+
+
+def test_observer_counts_shared_window_blocks_and_persists_diagnostics():
+    from pumpbot.four_lane_adapters import make_default_adapters
+
+    observer = FourLanePaperObserver(
+        make_default_adapters(),
+        {lane: VirtualWallet(lane, 10, gas_quote=0) for lane in "ABCD"},
+        entry_window_seconds=30,
+    )
+    result = observer.process_transaction(
+        {"mint": "LATE", "signature": "late", "received_ms": 100,
+         "slot": 1, "t_plus": 31},
+        ev(), "late", 1, 100,
+    )
+    assert result["submitted"] == []
+    for lane in "ABCD":
+        assert observer.diagnostics[lane]["summaries_seen"] == 1
+        assert observer.diagnostics[lane]["entry_window_blocked"] == 1
+        assert observer.diagnostics[lane]["gate_rejections"] == {
+            "shared_launch_window_closed": 1
+        }
+
+    restored = FourLanePaperObserver.from_snapshot(
+        observer.snapshot(), make_default_adapters()
+    )
+    assert restored.diagnostics == observer.diagnostics
+
+
+def test_lane_c_diagnostics_distinguish_seed_gate_from_confirmation_gate():
+    from pumpbot.four_lane_adapters import make_default_adapters
+
+    adapters = make_default_adapters()
+    observer = FourLanePaperObserver(
+        adapters, {lane: VirtualWallet(lane, 10, gas_quote=0) for lane in "ABCD"},
+        entry_window_seconds=30,
+    )
+    seed = {
+        "mint": "C-DIAG", "signature": "seed", "received_ms": 100,
+        "slot": 1, "t_plus": 1, "buyer_count": 1,
+        "buyer_wallets": ["w1"], "buy_sol": 0.1, "net_buy_sol": 0.1,
+        "creator_sell": False, "final_price_sol": 1e-8,
+    }
+    observer.process_transaction(seed, ev(), "seed", 1, 100)
+    assert observer.diagnostics["C"]["gate_rejections"] == {
+        "seed_gross_buy_below_minimum": 1
+    }
+
+    # The failed seed is not pending. A later eligible seed is recorded and
+    # the following transaction is classified at the confirmation stage.
+    accepted_seed = {
+        **seed, "signature": "seed2", "received_ms": 101, "slot": 2,
+        "buy_sol": 0.8, "net_buy_sol": 0.8,
+    }
+    observer.process_transaction(accepted_seed, ev(), "seed2", 2, 101)
+    assert observer.diagnostics["C"]["gate_rejections"][
+        "seed_accepted_waiting_for_confirmation"
+    ] == 1
+
+    confirmation = {
+        **accepted_seed, "signature": "confirm", "received_ms": 102, "slot": 3,
+        "buyer_count": 2, "buyer_wallets": ["w1", "w2"],
+        "buy_sol": 0.8, "net_buy_sol": 0.8, "final_price_sol": 1.02e-8,
+    }
+    observer.process_transaction(confirmation, ev(), "confirm", 3, 102)
+    assert observer.diagnostics["C"]["gate_rejections"][
+        "confirmation_price_move_below_minimum"
+    ] == 1
+
+
+def test_observer_checkpoint_schema_v4_migrates_without_diagnostics():
+    from pumpbot.four_lane_adapters import make_default_adapters
+
+    observer = FourLanePaperObserver(
+        make_default_adapters(),
+        {lane: VirtualWallet(lane, 10, gas_quote=0) for lane in "ABCD"},
+        entry_window_seconds=30,
+    )
+    legacy = observer.snapshot()
+    legacy["schema_version"] = 4
+    legacy.pop("diagnostics")
+    restored = FourLanePaperObserver.from_snapshot(
+        legacy, make_default_adapters()
+    )
+    assert restored.entry_window_seconds == 30
+    assert all(restored.diagnostics[lane]["summaries_seen"] == 0 for lane in "ABCD")
+
+
+def test_lane_b_and_d_candidate_state_is_measured_as_nonconfirming():
+    from pumpbot.four_lane_adapters import make_default_adapters
+
+    adapters = make_default_adapters(
+        stake=0.01, delay_ms=10, min_buyers=2, min_buy_sol=0.5
+    )
+    observer = FourLanePaperObserver(
+        adapters, {lane: VirtualWallet(lane, 10, gas_quote=0) for lane in "ABCD"},
+        entry_window_seconds=30,
+    )
+    one_buyer = {
+        "mint": "ONE-BUYER", "signature": "one", "received_ms": 100,
+        "slot": 1, "t_plus": 1, "buyer_count": 1,
+        "buyer_wallets": ["w1"], "first_buyer_wallet": "w1",
+        "buy_sol": 0.1, "net_buy_sol": 0.1, "creator_sell": False,
+        "final_price_sol": 1e-8,
+    }
+    observer.process_transaction(one_buyer, ev(), "one", 1, 100)
+    for lane in ("B", "D"):
+        assert observer.diagnostics[lane]["gate_rejections"][
+            "candidate_recorded_but_no_confirmation_path"
+        ] == 1
+        assert "ONE-BUYER" in adapters[lane].pending
+
+    observer.timer_tick(3101)
+    for lane in ("B", "D"):
+        assert observer.diagnostics[lane]["gate_rejections"][
+            "candidate_state_expired_without_confirmation_path"
+        ] == 1

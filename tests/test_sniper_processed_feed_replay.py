@@ -75,10 +75,11 @@ def test_processed_feed_replay_uses_receive_time_and_excludes_stale_transactions
         ],
     )
 
-    result = replay(str(data), str(report))
+    result = replay(str(data), str(report), allow_recovery_fallback=True)
 
     assert result["candidate_transactions"] == 1
     assert result["replayed_transactions"] == 1
+    assert result["replay_provenance"] == "recovery_fallback_counterfactual"
     assert result["skipped"]["stale_or_future_processed_feed"] == 1
     assert (report / "four_lane_processed_feed_replay.json").is_file()
     assert set(result["lanes"]) == {"A", "B", "C", "D"}
@@ -156,6 +157,12 @@ def test_processed_feed_replay_prefers_exact_processed_event_payloads(tmp_path):
         "fee_bps": 100, "creator_fee_bps": 0,
     }
     _write_jsonl(
+        data / "sniper_four_lane_dispatch_sniper.jsonl",
+        [{"signature": "processed-sig", "source_mode": "processed_websocket",
+          "execution_status": "applied", "dispatch_received_ms": 1000600,
+          "observer_sequence": 1, "summaries_processed": 1}],
+    )
+    _write_jsonl(
         data / "sniper_processed_events_sniper.jsonl",
         [{
             "signature": "processed-sig", "slot": 10,
@@ -176,3 +183,103 @@ def test_processed_feed_replay_prefers_exact_processed_event_payloads(tmp_path):
     assert result["signal_clock"] == "actual callback processing timestamp"
     assert result["event_payload_source"] == "persisted processed websocket event payloads"
     assert result["signal_diagnostics"]["lane_c_seed_confirmation"]["seed_candidates"] == 1
+
+
+def test_processed_feed_replay_fails_closed_without_exact_journal(tmp_path):
+    import pytest
+
+    data = tmp_path / "data"
+    report = tmp_path / "report"
+    data.mkdir()
+    (data / "sol_usd_snapshot.json").write_text(
+        json.dumps({"sol_usd": 100.0}), encoding="utf-8"
+    )
+    _write_jsonl(data / "sniper_transactions_sniper.jsonl", [{
+        "signature": "recovered", "mint": "M", "slot": 1,
+        "feed_received_at_epoch": 1000.5, "feed_latency_seconds": 0.5,
+    }])
+    _write_jsonl(data / "sniper_canonical_events_sniper.jsonl", [{
+        "signature": "recovered", "event_index": 0, "event_type": "trade",
+        "payload": {"mint": "M", "timestamp": 1000},
+    }])
+
+    with pytest.raises(FileNotFoundError, match="Exact production processed-event journal"):
+        replay(str(data), str(report))
+
+
+
+def test_processed_feed_replay_ignores_journal_rows_not_applied_by_observer(tmp_path):
+    data = tmp_path / "data"
+    report = tmp_path / "report"
+    data.mkdir()
+    (data / "sol_usd_snapshot.json").write_text(
+        json.dumps({"sol_usd": 100.0}), encoding="utf-8"
+    )
+    _write_jsonl(data / "sniper_launches_sniper.jsonl", [{
+        "mint": "M", "created_at": 1000, "creator": "creator", "quote_mint": "SOL",
+    }])
+    payload = {
+        "mint": "M", "timestamp": 1000, "user": "buyer", "is_buy": True,
+        "sol_amount": 600_000_000, "token_amount": 100_000_000,
+        "virtual_sol_reserves": 100_000_000_000,
+        "virtual_token_reserves": 1_000_000_000_000,
+    }
+    _write_jsonl(data / "sniper_processed_events_sniper.jsonl", [
+        {"signature": "applied", "slot": 10, "source_received_at_epoch": 1000.5,
+         "decision_received_ms": 1000600, "source_feed_age_seconds": 0.5,
+         "processing_feed_age_seconds": 0.6, "eligible_mints": ["M"],
+         "events": [{"kind": "trade", "event": payload}]},
+        {"signature": "failed", "slot": 11, "source_received_at_epoch": 1000.7,
+         "decision_received_ms": 1000800, "source_feed_age_seconds": 0.7,
+         "processing_feed_age_seconds": 0.8, "eligible_mints": ["M"],
+         "events": [{"kind": "trade", "event": payload}]},
+    ])
+    _write_jsonl(data / "sniper_four_lane_dispatch_sniper.jsonl", [{
+        "signature": "applied", "source_mode": "processed_websocket",
+        "execution_status": "applied", "dispatch_received_ms": 1000600,
+        "observer_sequence": 4, "summaries_processed": 1,
+    }, {
+        "signature": "failed", "source_mode": "processed_websocket",
+        "execution_status": "failed", "dispatch_received_ms": 1000800,
+        "observer_sequence": 5, "summaries_processed": 1,
+    }])
+
+    from scripts.sniper_processed_feed_replay import load_processed_event_candidates
+    candidates, skipped, _ = load_processed_event_candidates(str(data), 3.0)
+    assert [row["signature"] for row in candidates] == ["applied"]
+    assert candidates[0]["observation_sequence"] == 4
+    assert skipped["processed_event_not_applied_by_observer"] == 1
+
+
+def test_processed_feed_replay_rejects_applied_dispatch_without_exact_event_row(tmp_path):
+    import pytest
+    from scripts.sniper_processed_feed_replay import load_processed_event_candidates
+
+    data = tmp_path / "data"
+    data.mkdir()
+    _write_jsonl(data / "sniper_processed_events_sniper.jsonl", [])
+    _write_jsonl(data / "sniper_four_lane_dispatch_sniper.jsonl", [{
+        "signature": "missing", "source_mode": "processed_websocket",
+        "execution_status": "applied", "dispatch_received_ms": 1000,
+    }])
+    with pytest.raises(ValueError, match="no matching exact processed-event journal row"):
+        load_processed_event_candidates(str(data), 3.0)
+
+
+def test_processed_feed_replay_rejects_event_dispatch_clock_mismatch(tmp_path):
+    import pytest
+    from scripts.sniper_processed_feed_replay import load_processed_event_candidates
+
+    data = tmp_path / "data"
+    data.mkdir()
+    _write_jsonl(data / "sniper_processed_events_sniper.jsonl", [{
+        "signature": "sig", "slot": 1, "source_received_at_epoch": 1000.0,
+        "decision_received_ms": 1000000, "source_feed_age_seconds": 0.5,
+        "processing_feed_age_seconds": 0.6, "eligible_mints": [], "events": [],
+    }])
+    _write_jsonl(data / "sniper_four_lane_dispatch_sniper.jsonl", [{
+        "signature": "sig", "source_mode": "processed_websocket",
+        "execution_status": "applied", "dispatch_received_ms": 1000001,
+    }])
+    with pytest.raises(ValueError, match="decision clocks disagree"):
+        load_processed_event_candidates(str(data), 3.0)

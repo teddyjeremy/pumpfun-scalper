@@ -52,6 +52,10 @@ class ForwardPaperExecutionCoordinator:
             return {"status":"duplicate","signature":signature,"slot":slot}
         outcomes=[]
         for kind,event in payload:
+            # Only Pump.fun trade events represent executable reserve snapshots.
+            # Create/metadata events must never be considered virtual fill candidates.
+            if kind != "trade":
+                continue
             for lane,wallet in self.wallets.items():
                 result=wallet.event(event,received_ms,slot,signature)
                 if result is not None:

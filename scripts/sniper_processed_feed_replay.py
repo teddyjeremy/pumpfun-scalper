@@ -1,15 +1,9 @@
 #!/usr/bin/env python3
-"""Causal four-lane replay using websocket-observed receive times.
+"""Replay exact processed-websocket transactions actually applied by the observer.
 
-Unlike sniper_four_lane_replay.py, which replays only transactions that made it
-through confirmed-block recovery, this diagnostic replays every transaction for
-which the original processed websocket notification was recorded and whose
-source-feed age was within the configured freshness bound. Canonical event
-payloads supply reserves and wallet attribution; websocket receive timestamps
-supply the decision-availability clock.
-
-This is an offline counterfactual diagnostic. It does not change production
-dispatch, bypass confirmation, sign transactions, or submit anything.
+The processed-event journal preserves payloads and decision timestamps; the dispatch
+journal proves the observer applied each transaction. Both are required for this
+production-path replay. Virtual reserve fills remain reference fills, not chain fills.
 """
 from __future__ import annotations
 
@@ -198,8 +192,30 @@ def load_processed_event_candidates(
     """Rebuild candidates from the exact event payloads used by the production fast path."""
     event_path = os.path.join(data_dir, "sniper_processed_events_sniper.jsonl")
     event_rows = read_jsonl(event_path)
-    if not event_rows:
+
+    dispatch_path = os.path.join(data_dir, "sniper_four_lane_dispatch_sniper.jsonl")
+    dispatch_rows = read_jsonl(dispatch_path)
+    if not dispatch_rows:
+        raise FileNotFoundError(
+            "Processed-feed replay requires the four-lane dispatch journal to prove "
+            "which processed notifications were actually applied."
+        )
+    applied_dispatches = {
+        str(row.get("signature")): row
+        for row in dispatch_rows
+        if row.get("source_mode") == "processed_websocket"
+        and row.get("execution_status") == "applied"
+        and row.get("signature")
+    }
+    event_signatures = {str(row.get("signature")) for row in event_rows if row.get("signature")}
+    if not event_rows and not applied_dispatches:
         return [], {}, []
+    missing_events = sorted(set(applied_dispatches) - event_signatures)
+    if missing_events:
+        raise ValueError(
+            f"{len(missing_events)} applied processed-websocket dispatches have no "
+            "matching exact processed-event journal row; refusing incomplete replay."
+        )
 
     launches = {}
     for row in read_jsonl(os.path.join(data_dir, "sniper_launches_sniper.jsonl")):
@@ -224,9 +240,20 @@ def load_processed_event_candidates(
     seen_signatures = set()
     for sequence, row in enumerate(event_rows):
         signature = str(row.get("signature") or "")
+        dispatch = applied_dispatches.get(signature)
+        if dispatch is None:
+            skipped["processed_event_not_applied_by_observer"] += 1
+            continue
         slot = int(row.get("slot") or 0)
         source_received_at = row.get("source_received_at_epoch")
-        decision_received_ms = int(row.get("decision_received_ms") or 0)
+        journal_decision_ms = int(row.get("decision_received_ms") or 0)
+        dispatch_decision_ms = int(dispatch.get("dispatch_received_ms") or 0)
+        if not journal_decision_ms or journal_decision_ms != dispatch_decision_ms:
+            raise ValueError(
+                f"Processed-event and applied-dispatch decision clocks disagree for {signature}; "
+                "refusing a non-identical replay."
+            )
+        decision_received_ms = dispatch_decision_ms
         source_age = row.get("source_feed_age_seconds")
         processing_age = row.get("processing_feed_age_seconds")
         if not signature or not slot or not decision_received_ms:
@@ -265,13 +292,20 @@ def load_processed_event_candidates(
             if kind:
                 events.append((kind, item["event"]))
         summaries = build_transaction_summaries(events, eligible_launches, signature, slot)
+        expected_summaries = int(dispatch.get("summaries_processed") or 0)
+        if len(summaries) != expected_summaries:
+            raise ValueError(
+                f"Reconstructed {len(summaries)} summaries for {signature}, but the observer "
+                f"recorded {expected_summaries}; refusing a non-identical replay."
+            )
+        observer_sequence = int(dispatch.get("observer_sequence") or sequence)
         received_ms = decision_received_ms
         for summary in summaries:
             summary["received_ms"] = received_ms
             summary["slot"] = slot
             summary["feed_latency_seconds"] = source_age
             summary["feed_received_at_epoch"] = float(source_received_at)
-            summary["observation_sequence"] = sequence
+            summary["observation_sequence"] = observer_sequence
         age_for_metrics = float(source_age) if isinstance(source_age, (int, float)) else 0.0
         if source_age is not None:
             feed_ages.append(age_for_metrics)
@@ -286,7 +320,7 @@ def load_processed_event_candidates(
             "events": events,
             "max_feed_age_seconds": age_for_metrics,
             "processing_feed_age_seconds": processing_age,
-            "observation_sequence": sequence,
+            "observation_sequence": int(dispatch.get("observer_sequence") or sequence),
         })
     candidates.sort(key=lambda item: (
         item["received_ms"], item["observation_sequence"], item["signature"]
@@ -306,6 +340,7 @@ def replay(
     take_profit: float = 0.20,
     stop_loss: float = 0.12,
     max_hold_ms: int = 30_000,
+    allow_recovery_fallback: bool = False,
 ) -> dict[str, Any]:
     with open(os.path.join(data_dir, "sol_usd_snapshot.json"), encoding="utf-8") as handle:
         sol_usd = float(json.load(handle)["sol_usd"])
@@ -323,6 +358,14 @@ def replay(
         event_payload_source = "persisted processed websocket event payloads"
         signal_clock = "actual callback processing timestamp"
     else:
+        if not allow_recovery_fallback:
+            raise FileNotFoundError(
+                "Exact production processed-event journal is missing or empty: "
+                f"{processed_event_path}. Refusing to substitute confirmed-block recovery "
+                "summaries for the processed websocket feed. Re-run the observation with "
+                "the current sniper code, or explicitly pass --allow-recovery-fallback "
+                "for a separately labelled counterfactual."
+            )
         summaries_by_signature: dict[str, list[dict]] = defaultdict(list)
         for row in read_jsonl(os.path.join(data_dir, "sniper_transactions_sniper.jsonl")):
             signature = row.get("signature")
@@ -475,12 +518,24 @@ def replay(
         }
 
     result = {
-        "schema_version": 1,
+        "schema_version": 2,
+        "source_run_id": os.environ.get("SNIPER_REPLAY_SOURCE_RUN_ID"),
+        "source_artifact_name": os.environ.get("SNIPER_REPLAY_ARTIFACT_NAME"),
+        "candidate_summary_rows": sum(len(item.get("rows") or []) for item in candidates),
+        "observer_diagnostics": observer.diagnostics,
+        "lane_configuration": {
+            lane: observer._adapter_snapshot(adapter)
+            for lane, adapter in observer.adapters.items()
+        },
         "signal_diagnostics": signal_diagnostics(candidates, entry_window_seconds=30),
         "paper_only": True,
-        "replay_model": "causal four-lane replay over source-feed-fresh websocket-observed transactions",
+        "replay_model": "causal four-lane replay over exact processed-websocket transactions applied by the observer",
         "signal_clock": signal_clock,
         "event_payload_source": event_payload_source,
+        "replay_provenance": (
+            "production_processed_websocket_journal" if processed_event_rows
+            else "recovery_fallback_counterfactual"
+        ),
         "sol_usd": sol_usd,
         "stake_usd": stake_usd,
         "starting_wallet_usd_per_lane": starting_wallet_usd,
@@ -501,7 +556,7 @@ def replay(
         "lanes": lanes,
         "limitations": [
             "When the processed-event journal exists, the replay uses the exact payloads and decision timestamps used by the production fast path.",
-            "Legacy artifacts without the processed-event journal fall back to canonical event payloads joined by signature and use original websocket receive timestamps; this can be slightly optimistic versus actual callback processing time.",
+            "Recovery-fallback counterfactuals are not production processed-feed replays and must not be interpreted as observed strategy performance.",
             "Transactions missing an original websocket receive timestamp or exceeding the freshness limit are excluded, never backdated.",
             "Out-of-order lower-slot notifications are skipped rather than reordered into the past.",
             "Virtual reserve fills do not model leader inclusion, priority-fee bidding, RPC submission failures or guaranteed execution.",
@@ -535,6 +590,10 @@ def main() -> None:
     parser.add_argument("--take-profit", type=float, default=0.20)
     parser.add_argument("--stop-loss", type=float, default=0.12)
     parser.add_argument("--max-hold-ms", type=int, default=30_000)
+    parser.add_argument(
+        "--allow-recovery-fallback", action="store_true",
+        help="Explicitly run a separately labelled counterfactual when the exact processed-event journal is absent.",
+    )
     args = parser.parse_args()
     replay(
         args.data_dir,
@@ -547,6 +606,7 @@ def main() -> None:
         take_profit=args.take_profit,
         stop_loss=args.stop_loss,
         max_hold_ms=args.max_hold_ms,
+        allow_recovery_fallback=args.allow_recovery_fallback,
     )
 
 

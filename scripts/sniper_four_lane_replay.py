@@ -39,6 +39,10 @@ def replay(data_dir, out_dir, stake_usd=1.0, starting_wallet_usd=10.0, gas_usd=0
         if row.get("signature") and isinstance(row.get("payload"),dict):
             events[str(row["signature"])].append((int(row.get("event_index") or 0),
                 str(row.get("event_type") or ""),row["payload"]))
+    launch_mints = {
+        str(row["mint"]) for row in read_jsonl(os.path.join(data_dir,"sniper_launches_sniper.jsonl"))
+        if row.get("mint")
+    }
     dispatches=[r for r in read_jsonl(os.path.join(data_dir,"sniper_four_lane_dispatch_sniper.jsonl"))
                 if r.get("execution_status")=="applied"]
     dispatches.sort(key=lambda r:(int(r.get("observer_sequence") or 0),int(r.get("dispatch_slot") or 0)))
@@ -65,8 +69,32 @@ def replay(data_dir, out_dir, stake_usd=1.0, starting_wallet_usd=10.0, gas_usd=0
         received=int(d.get("dispatch_received_ms") or 0)
         raw=sorted(events.get(sig,[]),key=lambda x:x[0])
         txs=summaries.get(sig,[])
-        if not raw or not txs or slot<=0 or received<=0:
-            skipped["missing_replay_inputs"]+=1; continue
+        missing_input = False
+        if not raw:
+            skipped["missing_canonical_events"] += 1
+            missing_input = True
+        tracked_trade_events = [
+            payload for _, kind, payload in raw
+            if kind == "trade" and payload.get("mint") in launch_mints
+        ]
+        if raw and not tracked_trade_events:
+            # The observer sees confirmed chain transactions beyond the active
+            # launch watchlist. Create instructions and unrelated mints are not
+            # expected to have strategy transaction summaries.
+            skipped["no_tracked_launch_trade_event"] += 1
+            continue
+        if tracked_trade_events and not txs:
+            skipped["missing_transaction_summaries"] += 1
+            missing_input = True
+        if slot <= 0:
+            skipped["invalid_or_missing_dispatch_slot"] += 1
+            missing_input = True
+        if received <= 0:
+            skipped["missing_dispatch_receive_timestamp"] += 1
+            missing_input = True
+        if missing_input:
+            skipped["missing_replay_inputs"] += 1
+            continue
         if seq<=previous:
             skipped["non_increasing_observer_sequence"]+=1; continue
         previous=seq
@@ -102,12 +130,30 @@ def replay(data_dir, out_dir, stake_usd=1.0, starting_wallet_usd=10.0, gas_usd=0
             "win_rate":round(wins/len(exits),6) if exits else None,
             "open_position":state["position"],"pending_order":state["pending"],
             "orders":state["orders"],"fills":state["fills"]}
-    result={"schema_version":1,"paper_only":True,
+    result={"schema_version":2,"paper_only":True,
         "replay_model":"causal four-lane forward observer over recorded actionable canonical feed sequence",
+        "source_run_id":os.environ.get("SNIPER_REPLAY_SOURCE_RUN_ID"),
+        "source_artifact_name":os.environ.get("SNIPER_REPLAY_ARTIFACT_NAME"),
+        "input_coverage":{
+            "applied_dispatch_records":len(dispatches),
+            "unique_dispatch_signatures":len(seen),
+            "canonical_event_signatures":len(events),
+            "transaction_summary_signatures":len(summaries),
+            "launch_mints_in_capture":len(launch_mints),
+            "dispatches_without_tracked_launch_trade_event":int(skipped.get("no_tracked_launch_trade_event",0)),
+            "dispatches_missing_transaction_summary_for_tracked_trade":int(skipped.get("missing_transaction_summaries",0)),
+            "usable_dispatch_records":replayed,
+            "records_missing_any_required_input":int(skipped.get("missing_replay_inputs",0)),
+        },
         "sol_usd":sol_usd,"stake_usd":stake_usd,"starting_wallet_usd_per_lane":starting_wallet_usd,
         "gas_usd_round_trip":gas_usd,"entry_delay_ms":delay,"take_profit":tp,
         "stop_loss":sl,"max_hold_ms":hold,"entry_decision_window_seconds":entry_window_seconds,"actionable_dispatch_records":len(dispatches),
         "replayed_transactions":replayed,"skipped":dict(skipped),"lanes":lanes,
+        "observer_diagnostics":observer.diagnostics,
+        "lane_configuration":{
+            lane:observer._adapter_snapshot(adapter)
+            for lane,adapter in observer.adapters.items()
+        },
         "limitations":[
           "Only transactions actually dispatched as actionable in the source capture are replayed; stale-feed transactions remain excluded.",
           "Recorded strategy-availability timestamps and confirmed slots are preserved, but this is not a Solana leader/inclusion simulator.",

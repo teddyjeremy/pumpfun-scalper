@@ -206,3 +206,26 @@ def test_paper_fill_requires_a_later_slot_and_post_eligibility_chain_time():
     # Only a later slot whose chain timestamp follows the eligibility time can fill.
     filled = wallet.event({**ev(), "timestamp": 11}, 12_000, 52, "future-slot")
     assert filled and filled["status"] == "filled"
+
+
+def test_wallet_records_nonfill_reasons_without_changing_fill_rules():
+    wallet = VirtualWallet("A", 10)
+    assert wallet.submit(Intent("A", "M", "buy", 10_000, 1_000, 1, created_slot=50))
+    assert wallet.event({**ev(), "timestamp": 10}, 12_000, 51, "backdated") is None
+    assert wallet.orders[-1]["non_fill_rejections"]["chain_timestamp_before_eligibility"] == 1
+    assert wallet.orders[-1]["last_non_fill"]["signature"] == "backdated"
+    filled = wallet.event({**ev(), "timestamp": 11}, 12_000, 52, "eligible")
+    assert filled["status"] == "filled"
+
+
+def test_coordinator_ignores_non_trade_events_for_virtual_fills():
+    from pumpbot.forward_paper_exec import ForwardPaperExecutionCoordinator
+    wallet = VirtualWallet("A", 10)
+    coordinator = ForwardPaperExecutionCoordinator({"A": wallet})
+    assert wallet.submit(Intent("A", "M", "buy", 1_000, 1, 1, created_slot=1))
+    result = coordinator.process_transaction([
+        ("create", {**ev(), "timestamp": 2}),
+    ], "create-sig", 2, 2_000)
+    assert result["status"] == "applied"
+    assert wallet.pending is not None
+    assert not wallet.fills

@@ -21,7 +21,7 @@ class FourLanePaperObserver:
     """Run four version-pinned signal adapters against one causal transaction stream."""
 
     REQUIRED_LANES = ("A", "B", "C", "D")
-    SCHEMA_VERSION = 4
+    SCHEMA_VERSION = 5
 
     def __init__(self, adapters: dict[str, Adapter], wallets: dict[str, VirtualWallet],
                  entry_window_seconds: float | None = None):
@@ -47,6 +47,143 @@ class FourLanePaperObserver:
         self.last_received_ms = 0
         self.poisoned = False
         self.poison_reason = None
+        self.diagnostics = {
+            lane: {"summaries_seen": 0, "entry_window_blocked": 0,
+                   "adapter_no_intent": 0, "entry_signals_emitted": 0,
+                   "exit_signals_emitted": 0, "orders_submitted": 0,
+                   "orders_rejected": 0, "buy_fills": 0, "sell_fills": 0,
+                   "buy_expired": 0, "sell_expired": 0,
+                   "buy_execution_rejected": 0, "sell_execution_rejected": 0,
+                   "gate_rejections": {}, "states": {}}
+            for lane in self.REQUIRED_LANES
+        }
+
+    def _diag_count(self, lane: str, bucket: str, key: str | None = None):
+        stats = self.diagnostics[lane]
+        if key is None:
+            stats[bucket] = int(stats.get(bucket, 0)) + 1
+        else:
+            counts = stats.setdefault(bucket, {})
+            counts[key] = int(counts.get(key, 0)) + 1
+
+    def _diagnose_no_intent(self, lane: str, summary: dict, adapter,
+                            pending_before: dict | None) -> str:
+        """Classify the first observable no-entry gate without changing decisions."""
+        mint = summary.get("mint")
+        wallet = self.coordinator.wallets[lane]
+        pending = getattr(adapter, "pending", {})
+        entries = getattr(adapter, "entries", {})
+        buyers = int(summary.get("buyer_count") or 0)
+        buy_sol = float(summary.get("buy_sol") or 0.0)
+        net = float(summary.get("net_buy_sol") or 0.0)
+        creator_sell = bool(summary.get("creator_sell"))
+        required_attribute = {
+            "A": "rolling_max_launch_age_seconds",
+            "B": "min_buyers",
+            "C": "min_signal_buyers",
+            "D": "rolling_max_launch_age_seconds",
+        }[lane]
+        if not hasattr(adapter, required_attribute):
+            return "adapter_returned_no_intent"
+
+        if lane == "A":
+            state = pending.get(mint, {}) if mint else {}
+            if getattr(adapter, "open_mint", None) == mint:
+                return "exit_monitoring_or_buy_pending"
+            if getattr(adapter, "open_mint", None) is not None:
+                return "portfolio_position_open"
+            if state.get("buy_pending"):
+                return "buy_order_pending"
+            last_trade = int(state.get("last_trade_ms") or 0)
+            received = int(summary.get("received_ms") or 0)
+            if last_trade and received - last_trade < adapter.reentry_cooldown_ms:
+                return "reentry_cooldown"
+            age = summary.get("t_plus")
+            if age is None:
+                return "launch_age_missing"
+            if int(age) > adapter.rolling_max_launch_age_seconds:
+                return "launch_age_over_lane_limit"
+            window = state.get("window") or []
+            if len(window) < adapter.rolling_min_transactions:
+                return "rolling_window_too_few_transactions"
+            buyer_set, gross, net_flow, sells = set(), 0.0, 0.0, 0.0
+            creator_buy_seen = creator_sell_seen = False
+            for event in window:
+                buyer_set.update(event.get("buyers") or [])
+                gross += float(event.get("buy_sol") or 0.0)
+                net_flow += float(event.get("net_buy_sol") or 0.0)
+                sells += float(event.get("sell_sol") or 0.0)
+                creator_buy_seen |= bool(event.get("creator_buy"))
+                creator_sell_seen |= bool(event.get("creator_sell"))
+            first_price = next((float(x.get("first_price") or x.get("final_price") or 0)
+                                for x in window
+                                if float(x.get("first_price") or x.get("final_price") or 0) > 0), 0)
+            current_price = float(summary.get("final_price_sol") or 0)
+            move = current_price / first_price - 1 if first_price > 0 and current_price > 0 else None
+            if len(buyer_set) < adapter.rolling_min_buyers: return "rolling_unique_buyers_below_minimum"
+            if gross < adapter.rolling_min_buy_sol: return "rolling_gross_buy_below_minimum"
+            if net_flow < adapter.rolling_min_net_buy_sol: return "rolling_net_buy_below_minimum"
+            if creator_buy_seen: return "creator_buy_in_rolling_window"
+            if creator_sell_seen: return "creator_sell_in_rolling_window"
+            if gross <= 0 or sells / gross > adapter.rolling_max_sell_ratio: return "rolling_sell_ratio_over_maximum"
+            if move is None: return "rolling_price_move_unavailable"
+            if move < adapter.rolling_min_move: return "rolling_price_move_below_minimum"
+            if move > adapter.rolling_max_move: return "rolling_price_move_above_maximum"
+            return "no_entry_intent_after_gates"
+
+        if lane == "B":
+            if wallet.pending is not None: return "wallet_order_already_pending"
+            if wallet.position is not None or entries: return "wallet_position_already_open"
+            if mint in pending and isinstance(pending[mint], dict) and pending[mint].get("signal_ms") is not None:
+                return "candidate_recorded_but_no_confirmation_path"
+            if buyers < adapter.min_buyers: return "same_transaction_buyers_below_minimum"
+            if buy_sol < adapter.min_buy_sol: return "same_transaction_gross_buy_below_minimum"
+            if net <= 0: return "same_transaction_net_flow_not_positive"
+            if creator_sell: return "creator_sell_in_signal_transaction"
+            return "no_entry_intent_after_gates"
+
+        if lane == "C":
+            if mint in entries:
+                return "exit_order_pending" if entries[mint].get("order_pending") else "position_open_exit_monitoring"
+            is_seed = pending_before is None
+            if is_seed:
+                if buyers < adapter.min_signal_buyers: return "seed_buyers_below_minimum"
+                if buy_sol < adapter.min_buy_sol: return "seed_gross_buy_below_minimum"
+                if net <= 0: return "seed_net_flow_not_positive"
+                if creator_sell: return "seed_creator_sell_present"
+                return "seed_accepted_waiting_for_confirmation" if mint in pending else "seed_not_recorded"
+            seed = pending_before or {}
+            if int(summary.get("received_ms") or 0) - int(seed.get("signal_ms") or 0) > adapter.confirm_ms:
+                return "confirmation_window_expired"
+            if int(summary.get("slot") or 0) <= int(seed.get("signal_slot") or 0):
+                return "confirmation_not_in_later_slot"
+            if buyers < adapter.min_buyers: return "confirmation_buyers_below_minimum"
+            if buy_sol < adapter.min_buy_sol: return "confirmation_gross_buy_below_minimum"
+            if net <= 0: return "confirmation_net_flow_not_positive"
+            if creator_sell: return "confirmation_creator_sell_present"
+            signal_price = float(seed.get("signal_price") or 0)
+            current_price = float(summary.get("final_price_sol") or 0)
+            move = current_price / signal_price - 1 if signal_price > 0 and current_price > 0 else None
+            if move is None: return "confirmation_price_move_unavailable"
+            if move < adapter.min_move: return "confirmation_price_move_below_minimum"
+            return "confirmation_accepted_without_intent"
+
+        if lane == "D":
+            if wallet.pending is not None: return "wallet_order_already_pending"
+            if getattr(adapter, "open_mint", None) is not None or wallet.position is not None:
+                return "portfolio_position_open"
+            if mint in pending and isinstance(pending[mint], dict) and pending[mint].get("signal_ms") is not None:
+                return "candidate_recorded_but_no_confirmation_path"
+            if buyers < adapter.min_buyers: return "same_transaction_buyers_below_minimum"
+            if buy_sol < adapter.min_buy_sol: return "same_transaction_gross_buy_below_minimum"
+            if net <= 0: return "same_transaction_net_flow_not_positive"
+            if creator_sell: return "creator_sell_in_signal_transaction"
+            participants = {str(x) for x in (summary.get("buyer_wallets") or []) if x}
+            if summary.get("first_buyer_wallet"): participants.add(str(summary["first_buyer_wallet"]))
+            if participants.intersection(getattr(adapter, "locked_wallets", set())):
+                return "participating_wallet_previously_loss_locked"
+            return "no_entry_intent_after_gates"
+        return "adapter_returned_no_intent"
 
     def _entry_window_allows(self, lane: str, summary: dict) -> bool:
         """Keep new sniper entries inside the shared launch-age window.
@@ -102,6 +239,15 @@ class FourLanePaperObserver:
         # Apply the transaction once, regardless of how many mint summaries it contains.
         result = self.coordinator.process_transaction(events, signature, slot, received_ms)
         if result.get("status") == "applied":
+            for outcome in result.get("outcomes", []):
+                lane, side, status = outcome.get("lane"), outcome.get("side"), outcome.get("status")
+                if lane in self.diagnostics and side in ("buy", "sell"):
+                    if status == "filled":
+                        self._diag_count(lane, f"{side}_fills")
+                    elif status == "expired":
+                        self._diag_count(lane, f"{side}_expired")
+                    elif status == "rejected":
+                        self._diag_count(lane, f"{side}_execution_rejected")
             # Reconcile strategy state only from confirmed virtual-wallet outcomes.
             # This prevents phantom entries when a buy expires/rejects and prevents
             # losing an open position when a sell intent has not filled yet.
@@ -160,17 +306,31 @@ class FourLanePaperObserver:
         # Evaluate each mint summary after this transaction has been consumed.
         for item in summaries:
             for lane in self.REQUIRED_LANES:
+                stats = self.diagnostics[lane]
+                stats["summaries_seen"] += 1
                 if not self._entry_window_allows(lane, item):
+                    self._diag_count(lane, "entry_window_blocked")
+                    reason = "launch_age_missing" if item.get("t_plus") is None else "shared_launch_window_closed"
+                    self._diag_count(lane, "gate_rejections", reason)
                     continue
+                adapter = self.adapters[lane]
+                mint = item.get("mint")
+                pending_before = getattr(adapter, "pending", {}).get(mint) if mint else None
+                pending_before = dict(pending_before) if isinstance(pending_before, dict) else None
                 try:
-                    intents = self.adapters[lane](item)
+                    intents = adapter(item)
                 except Exception as exc:
                     self.poisoned = True
                     self.poison_reason = f"lane {lane}: {type(exc).__name__}"
                     raise RuntimeError(f"strategy adapter {lane} failed; observer quarantined") from exc
                 if intents is None:
+                    self._diag_count(lane, "adapter_no_intent")
+                    reason = self._diagnose_no_intent(lane, item, adapter, pending_before)
+                    self._diag_count(lane, "gate_rejections", reason)
+                    self._diag_count(lane, "states", reason)
                     continue
                 for intent in intents:
+                    self._diag_count(lane, "entry_signals_emitted" if intent.side == "buy" else "exit_signals_emitted")
                     try:
                         if not isinstance(intent, Intent):
                             raise TypeError(f"adapter {lane} emitted a non-Intent")
@@ -183,7 +343,15 @@ class FourLanePaperObserver:
                         self.poison_reason = f"lane {lane}: {type(exc).__name__}"
                         raise
                     if not self.coordinator.submit(intent):
-                        rejected.append({"lane": lane, "mint": intent.mint, "side": intent.side})
+                        self._diag_count(lane, "orders_rejected")
+                        wallet = self.coordinator.wallets[lane]
+                        if wallet.pending is not None: reason = "wallet_order_already_pending"
+                        elif intent.side == "buy" and wallet.position is not None: reason = "wallet_position_already_open"
+                        elif intent.side == "sell" and wallet.position is None: reason = "wallet_has_no_position_to_sell"
+                        elif intent.side == "buy" and intent.amount_quote + wallet.gas_quote > wallet.balance: reason = "wallet_insufficient_virtual_balance"
+                        else: reason = "coordinator_rejected_unknown"
+                        self._diag_count(lane, "gate_rejections", reason)
+                        rejected.append({"lane": lane, "mint": intent.mint, "side": intent.side, "reason": reason})
                         if intent.side == "buy":
                             getattr(self.adapters[lane], "entries", {}).pop(intent.mint, None)
                             rolling_state = getattr(self.adapters[lane], "pending", {}).get(intent.mint)
@@ -192,6 +360,7 @@ class FourLanePaperObserver:
                             if getattr(self.adapters[lane], "open_mint", None) == intent.mint:
                                 self.adapters[lane].open_mint = None
                     else:
+                        self._diag_count(lane, "orders_submitted")
                         submitted.append(asdict(intent))
                         entry = getattr(self.adapters[lane], "entries", {}).get(intent.mint)
                         if entry is not None:
@@ -219,6 +388,14 @@ class FourLanePaperObserver:
                     signal_ms = pending_state.get("signal_ms") if isinstance(pending_state, dict) else None
                     if isinstance(signal_ms, int) and now_ms - signal_ms > confirm_ms:
                         pending_states.pop(pending_mint, None)
+                        expiry_reason = (
+                            "confirmation_window_expired_timer" if lane == "C"
+                            else "candidate_state_expired_without_confirmation_path"
+                        )
+                        self._diag_count(lane, "gate_rejections", expiry_reason)
+            if expired:
+                self._diag_count(lane, f'{expired["side"]}_expired')
+                self._diag_count(lane, "gate_rejections", f'{expired["side"]}_order_expired_by_timer')
             if expired and expired["side"] == "buy":
                 getattr(adapter, "entries", {}).pop(expired["mint"], None)
                 rolling_state = getattr(adapter, "pending", {}).get(expired["mint"])
@@ -246,7 +423,12 @@ class FourLanePaperObserver:
                 expires_ms=max(1, int(getattr(adapter, "expires_ms", 3000))),
             )
             if self.coordinator.submit(intent):
+                self._diag_count(lane, "exit_signals_emitted")
+                self._diag_count(lane, "orders_submitted")
                 submitted.append(asdict(intent))
+            else:
+                self._diag_count(lane, "orders_rejected")
+                self._diag_count(lane, "gate_rejections", "timer_exit_coordinator_rejected")
         return submitted
 
     @staticmethod
@@ -289,7 +471,8 @@ class FourLanePaperObserver:
                 "poisoned": self.poisoned, "poison_reason": self.poison_reason,
                 "entry_window_seconds": self.entry_window_seconds,
                 "coordinator": self.coordinator.snapshot(),
-                "adapters": {k: self._adapter_snapshot(self.adapters[k]) for k in self.REQUIRED_LANES}}
+                "adapters": {k: self._adapter_snapshot(self.adapters[k]) for k in self.REQUIRED_LANES},
+                "diagnostics": self.diagnostics}
 
     @classmethod
     def from_snapshot(cls, state, adapters: dict[str, Adapter],
@@ -298,13 +481,15 @@ class FourLanePaperObserver:
         expected_v2 = expected_v1 | {"poisoned", "poison_reason"}
         expected_v3 = expected_v2 | {"adapters"}
         expected_v4 = expected_v3 | {"entry_window_seconds"}
-        if not isinstance(state, dict) or state.get("schema_version") not in (1, 2, 3, cls.SCHEMA_VERSION):
+        expected_v5 = expected_v4 | {"diagnostics"}
+        if not isinstance(state, dict) or state.get("schema_version") not in (1, 2, 3, 4, cls.SCHEMA_VERSION):
             raise ValueError("invalid observer snapshot")
         version = state["schema_version"]
         expected = (
             expected_v1 if version == 1 else
             expected_v2 if version == 2 else
-            expected_v3 if version == 3 else expected_v4
+            expected_v3 if version == 3 else
+            expected_v4 if version == 4 else expected_v5
         )
         if set(state) != expected:
             raise ValueError("invalid observer snapshot fields")
@@ -334,4 +519,11 @@ class FourLanePaperObserver:
                 raise ValueError("adapter checkpoint lane mismatch")
             for lane in cls.REQUIRED_LANES:
                 cls._restore_adapter(obj.adapters[lane], state["adapters"][lane])
+        if version >= 5:
+            saved = state["diagnostics"]
+            if not isinstance(saved, dict) or set(saved) != set(cls.REQUIRED_LANES):
+                raise ValueError("invalid observer diagnostics checkpoint")
+            if any(not isinstance(saved[lane], dict) for lane in cls.REQUIRED_LANES):
+                raise ValueError("invalid lane diagnostics checkpoint")
+            obj.diagnostics = saved
         return obj
