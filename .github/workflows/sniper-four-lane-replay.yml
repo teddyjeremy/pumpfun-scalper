@@ -61,6 +61,7 @@ jobs:
           test -s ./source/data/sniper_canonical_events_sniper.jsonl
           test -s ./source/data/sniper_launches_sniper.jsonl
           test -s ./source/data/sniper_four_lane_dispatch_sniper.jsonl
+          test -s ./source/data/sniper_processed_events_sniper.jsonl
       - name: Replay all four lanes with production rules
         env:
           SNIPER_ENTRY_WINDOW_SECONDS: "30"
