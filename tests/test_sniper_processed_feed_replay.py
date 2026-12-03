@@ -75,10 +75,11 @@ def test_processed_feed_replay_uses_receive_time_and_excludes_stale_transactions
         ],
     )
 
-    result = replay(str(data), str(report))
+    result = replay(str(data), str(report), allow_recovery_fallback=True)
 
     assert result["candidate_transactions"] == 1
     assert result["replayed_transactions"] == 1
+    assert result["replay_provenance"] == "recovery_fallback_counterfactual"
     assert result["skipped"]["stale_or_future_processed_feed"] == 1
     assert (report / "four_lane_processed_feed_replay.json").is_file()
     assert set(result["lanes"]) == {"A", "B", "C", "D"}
@@ -176,3 +177,26 @@ def test_processed_feed_replay_prefers_exact_processed_event_payloads(tmp_path):
     assert result["signal_clock"] == "actual callback processing timestamp"
     assert result["event_payload_source"] == "persisted processed websocket event payloads"
     assert result["signal_diagnostics"]["lane_c_seed_confirmation"]["seed_candidates"] == 1
+
+
+def test_processed_feed_replay_fails_closed_without_exact_journal(tmp_path):
+    import pytest
+
+    data = tmp_path / "data"
+    report = tmp_path / "report"
+    data.mkdir()
+    (data / "sol_usd_snapshot.json").write_text(
+        json.dumps({"sol_usd": 100.0}), encoding="utf-8"
+    )
+    _write_jsonl(data / "sniper_transactions_sniper.jsonl", [{
+        "signature": "recovered", "mint": "M", "slot": 1,
+        "feed_received_at_epoch": 1000.5, "feed_latency_seconds": 0.5,
+    }])
+    _write_jsonl(data / "sniper_canonical_events_sniper.jsonl", [{
+        "signature": "recovered", "event_index": 0, "event_type": "trade",
+        "payload": {"mint": "M", "timestamp": 1000},
+    }])
+
+    with pytest.raises(FileNotFoundError, match="Exact production processed-event journal"):
+        replay(str(data), str(report))
+
