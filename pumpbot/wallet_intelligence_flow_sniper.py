@@ -218,7 +218,7 @@ class WalletIntelligenceFlowSniper:
             return {"decision": "reject", "reason": "portfolio_position_open"}
         self.pending.pop(mint, None)
         self.position = {"mint": mint, "signal_signature": pending["signature"],
-                         "confirmation_signature": pending.get("signature"),
+                         "confirmation_signature": pending.get("confirmation_signature"),
                          "execution_signature": tx["signature"],
                          "execution_slot": int(tx["slot"]), "status": "paper_entry_candidate"}
         return {"decision": "paper_entry_candidate", "reason": "all_entry_gates_passed",
