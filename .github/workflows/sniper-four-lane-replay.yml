@@ -78,13 +78,13 @@ jobs:
           SNIPER_REPLAY_SOURCE_RUN_ID: ${{ github.event.inputs.source_run_id || '46882242576' }}
           SNIPER_REPLAY_ARTIFACT_NAME: ${{ github.event.inputs.artifact_name || 'pumpfun-launch-sniper-27' }}
         run: |
-          python scripts/sniper_processed_feed_replay.py \\
-            --data-dir ./source/data \\
-            --out ./source/report \\
-            --max-feed-age-seconds 3 \\
-            --entry-delay-ms 300 \\
-            --take-profit 0.20 \\
-            --stop-loss 0.12 \\
+          python scripts/sniper_processed_feed_replay.py \
+            --data-dir ./source/data \
+            --out ./source/report \
+            --max-feed-age-seconds 3 \
+            --entry-delay-ms 300 \
+            --take-profit 0.20 \
+            --stop-loss 0.12 \
             --max-hold-ms 30000
       - name: Upload both four-lane replay reports
         if: always()
