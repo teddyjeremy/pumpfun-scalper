@@ -1212,8 +1212,6 @@ class Sniper:
                     f"canonical recovery enqueue failed for {signature}: "
                     f"{type(exc).__name__}: {exc}"
                 )
-            if self.four_lane_observer.poisoned:
-                return
             try:
                 self.on_processed_events(events, signature, slot, received_at, source_endpoint)
             except Exception as exc:
