@@ -105,3 +105,70 @@ def test_delayed_exact_curve_entry_exit_and_restart(tmp_path):
     eligible = row("s8", 17, 107, 101.6, vsol=3_000_000_000, vtoken=800_000_000)
     assert restored.process(eligible)["decision"] == "paper_exit_filled"
     assert restored.position is None
+
+def test_selected_wallet_strategy_dispatches_from_timely_processed_feed():
+    from pumpbot.sniper import Launch, Sniper
+
+    class Journal:
+        def __init__(self): self.records = []
+        def write(self, name, payload): self.records.append((name, payload))
+
+    class Runner:
+        def __init__(self): self.calls = []
+        def process(self, value, *, observed_at):
+            self.calls.append((value, observed_at))
+            return {"decision": "signal", "reason": "multi_buyer_positive_flow"}
+
+    bot = Sniper.__new__(Sniper)
+    bot.j = Journal()
+    bot.wallet_intelligence_runner = Runner()
+    bot.launches = {
+        "mint": Launch(mint="mint", created_at=100, creator="creator",
+                       symbol="TEST", name="Test", create_signature="create")
+    }
+    events = [
+        ("trade", {"mint":"mint","timestamp":101,"user":"buyer-a","is_buy":True,
+                   "sol_amount":700_000_000,"token_amount":100_000_000,
+                   "virtual_sol_reserves":2_000_000_000,"virtual_token_reserves":1_000_000_000,
+                   "fee_bps":100,"creator_fee_bps":50}),
+        ("trade", {"mint":"mint","timestamp":101,"user":"buyer-b","is_buy":True,
+                   "sol_amount":600_000_000,"token_amount":90_000_000,
+                   "virtual_sol_reserves":2_600_000_000,"virtual_token_reserves":910_000_000,
+                   "fee_bps":100,"creator_fee_bps":50}),
+    ]
+    count = bot._dispatch_wallet_intelligence_processed(events, "sig", 50, 101.2, 101.25, bot.launches)
+    assert count == 1
+    summary, observed_at = bot.wallet_intelligence_runner.calls[0]
+    assert summary["buyer_count"] == 2
+    assert summary["wallet_buy_sol"] == {"buyer-a": 0.7, "buyer-b": 0.6}
+    assert summary["source_mode"] == "processed_websocket"
+    assert observed_at == 101.25
+    assert any(name == "sniper_wallet_intelligence_transactions" for name, _ in bot.j.records)
+
+
+def test_selected_wallet_strategy_rejects_stale_processed_transactions():
+    from pumpbot.sniper import Launch, Sniper
+
+    class Journal:
+        def __init__(self): self.records = []
+        def write(self, name, payload): self.records.append((name, payload))
+
+    class Runner:
+        def __init__(self): self.calls = []
+        def process(self, value, *, observed_at): self.calls.append(value); return {"decision": "signal"}
+
+    bot = Sniper.__new__(Sniper)
+    bot.j = Journal()
+    bot.wallet_intelligence_runner = Runner()
+    bot.launches = {
+        "mint": Launch(mint="mint", created_at=100, creator="creator",
+                       symbol="TEST", name="Test", create_signature="create")
+    }
+    events = [("trade", {"mint":"mint","timestamp":90,"user":"buyer-a","is_buy":True,
+                         "sol_amount":1_000_000_000,"token_amount":100_000_000,
+                         "virtual_sol_reserves":2_000_000_000,
+                         "virtual_token_reserves":1_000_000_000})]
+    count = bot._dispatch_wallet_intelligence_processed(events, "stale", 49, 101.0, 101.0, bot.launches)
+    assert count == 0
+    assert bot.wallet_intelligence_runner.calls == []
+    assert any(name == "sniper_wallet_intelligence_skips" for name, _ in bot.j.records)
