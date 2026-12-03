@@ -28,6 +28,8 @@ def main() -> None:
     parser.add_argument("--take-profit", type=float, default=0.20)
     parser.add_argument("--stop-loss", type=float, default=-0.12)
     parser.add_argument("--max-hold-seconds", type=float, default=30.0)
+    parser.add_argument("--candidate-file", default="sniper_v2_trades_sniper.jsonl")
+    parser.add_argument("--min-entry-buy-sol", type=float, default=1.0)
     args = parser.parse_args()
 
     report = build_event_simulation(
@@ -42,6 +44,8 @@ def main() -> None:
         take_profit_pct=args.take_profit,
         stop_loss_pct=args.stop_loss,
         max_hold_seconds=args.max_hold_seconds,
+        candidate_file=args.candidate_file,
+        min_entry_buy_sol=args.min_entry_buy_sol,
     )
     for label, summary in report["sessions"].items():
         print(
