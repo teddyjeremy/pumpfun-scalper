@@ -60,6 +60,19 @@ class VirtualWallet:
         if resolved_ms is not None: record["resolved_ms"]=resolved_ms
         if reason: record["reason"]=reason
 
+    def _record_nonfill(self, reason: str, received_ms: int, slot: int,
+                        signature: str = "", event_timestamp=None):
+        if not self.orders or self.orders[-1].get("status") != "pending":
+            return
+        record = self.orders[-1]
+        counts = record.setdefault("non_fill_rejections", {})
+        counts[reason] = int(counts.get(reason, 0)) + 1
+        record["last_non_fill"] = {
+            "reason": reason, "received_ms": received_ms, "slot": slot,
+            "signature": signature,
+            "event_timestamp": event_timestamp,
+        }
+
     def event(self, ev: dict, received_ms: int, slot: int, signature: str=""):
         i=self.pending
         if not i or ev.get("mint")!=i.mint: return None
@@ -68,21 +81,30 @@ class VirtualWallet:
             self.pending=None
             self._resolve_order("expired", resolved_ms=received_ms, reason="order_window_elapsed")
             return {"status":"expired","reason":"order_window_elapsed","lane":i.lane,"mint":i.mint,"side":i.side}
-        if received_ms<i.created_ms+i.delay_ms: return None
+        if received_ms<i.created_ms+i.delay_ms:
+            self._record_nonfill("received_before_delay", received_ms, slot, signature, ev.get("timestamp"))
+            return None
         # A bot that only receives a confirmed block cannot submit into another
         # transaction already included in that same block. Require a later slot.
-        if slot <= i.created_slot: return None
+        if slot <= i.created_slot:
+            self._record_nonfill("same_or_older_slot", received_ms, slot, signature, ev.get("timestamp"))
+            return None
         # Chain time must also be after the order became eligible. This prevents
         # delayed block recovery from turning already-mined transactions into fills.
         event_timestamp = ev.get("timestamp")
         if event_timestamp is not None:
             if (isinstance(event_timestamp, bool) or not isinstance(event_timestamp, (int, float))
-                    or not math.isfinite(event_timestamp) or event_timestamp <= 0
-                    or event_timestamp * 1000 < i.created_ms + i.delay_ms):
+                    or not math.isfinite(event_timestamp) or event_timestamp <= 0):
+                self._record_nonfill("invalid_event_timestamp", received_ms, slot, signature, event_timestamp)
+                return None
+            if event_timestamp * 1000 < i.created_ms + i.delay_ms:
+                self._record_nonfill("chain_timestamp_before_eligibility", received_ms, slot, signature, event_timestamp)
                 return None
         q=float(ev.get("quote_reserves") or ev.get("virtual_sol_reserves") or 0)
         t=float(ev.get("token_reserves") or ev.get("virtual_token_reserves") or 0)
-        if not math.isfinite(q) or not math.isfinite(t) or q<=0 or t<=0: return None
+        if not math.isfinite(q) or not math.isfinite(t) or q<=0 or t<=0:
+            self._record_nonfill("missing_or_invalid_reserves", received_ms, slot, signature, ev.get("timestamp"))
+            return None
         fee_bps=max(0.0,float(ev.get("fee_bps",0))+float(ev.get("creator_fee_bps",0)))
         if not math.isfinite(fee_bps) or fee_bps>=10000:
             self.pending=None
@@ -99,7 +121,9 @@ class VirtualWallet:
             quote_in_lamports=spend*1_000_000_000*(1-fee)
             tokens_raw=t*quote_in_lamports/(q+quote_in_lamports)
             tokens=tokens_raw/1_000_000
-            if tokens<=0: return None
+            if tokens<=0:
+                self._record_nonfill("zero_token_output", received_ms, slot, signature, ev.get("timestamp"))
+                return None
             self.balance-=spend+self.gas_quote
             entry_price=spend/tokens
             f=Fill(i.lane,i.mint,"buy",i.created_ms,received_ms,slot,spend,tokens,entry_price,spend*fee,self.gas_quote,signature)
