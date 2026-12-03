@@ -82,6 +82,7 @@ jobs:
           root = "smoke-data"
           telemetry = os.path.join(root, "sniper_feed_telemetry_sniper.jsonl")
           transactions = os.path.join(root, "sniper_transactions_sniper.jsonl")
+          wallet_decisions = os.path.join(root, "sniper_wallet_intelligence_sniper.jsonl")
           def rows(path):
               if not os.path.exists(path):
                   return []
@@ -101,7 +102,10 @@ jobs:
               raise SystemExit("SMOKE FAILED: no decoded Pump.fun event reached the observer.")
           if not txs:
               raise SystemExit("SMOKE FAILED: no canonical launch transaction summary was produced; do not start the 1-hour run.")
-          print(f"SMOKE PASSED: connections={connected}, decoded_notifications={decoded}, canonical_transaction_summaries={len(txs)}")
+          decisions = rows(wallet_decisions)
+          if not decisions:
+              raise SystemExit("SMOKE FAILED: wallet-intelligence engine produced no decisions; do not start the 1-hour run.")
+          print(f"SMOKE PASSED: connections={connected}, decoded_notifications={decoded}, canonical_transaction_summaries={len(txs)}, wallet_intelligence_decisions={len(decisions)}")
           PY
 
       - name: Save smoke-run diagnostics
