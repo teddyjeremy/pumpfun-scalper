@@ -123,14 +123,33 @@ open-position accounting. Keep TP/SL/time-cap decisions centralized. A stop
 trigger is not a guaranteed maximum loss; a missing eligible exit fill must
 remain open/unfilled rather than being force-closed at a stale mark.
 
+## One decisive follow-up replay
+
+Before choosing the final entry rule, replay the existing multi-buyer
+transaction lane from the two complete sessions (Runs 16 and 17) through the
+same exact-curve, 500ms-delay, strictly-later-slot, one-wallet simulator used
+for the three-transaction candidate. This is a paired comparison of two
+already-existing hypotheses, not a new threshold sweep. Use the recorded
+transaction-lane entry ledger, without adding an execution-volume threshold.
+Run 15 is excluded because its capture is incomplete.
+
+The replay implementation is in scripts/sniper_multibuyer_curve_replay.py and
+the workflow downloads the original Run 16 and Run 17 artifacts. It must
+report candidates, filled entries, no-fills, closed/open positions, net P&L,
+profit factor, drawdown, and path/coverage failures. If the multi-buyer lane
+also fails this exact execution replay, stop promoting sniper entry strategies
+from the existing captures; do not launch another round of retrospective
+threshold experiments.
+
 ## Work boundary
 
 1. Import and normalize existing artifacts; do not start another collection
    run for this research phase.
 2. Reproduce original ledgers and reports where the original inputs permit.
-3. Use the single historical feature report above to inform the strategy
-   decision; do not repeat broad threshold sweeps.
-4. Implement one strategy state machine and one offline execution path.
+3. Complete the one paired exact-curve replay above; do not repeat broad
+   threshold sweeps.
+4. Implement one strategy state machine and one offline execution path only
+   if the replay identifies a defensible candidate.
 5. Preserve the original lanes as benchmarks only. No live transaction
    signing or submission.
 6. Do not merge to main without explicit approval.
