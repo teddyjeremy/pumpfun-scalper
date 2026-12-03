@@ -214,6 +214,40 @@ class Sniper:
     def _skip(self, reason: str):
         self.stats["skips"][reason] = self.stats["skips"].get(reason, 0) + 1
 
+
+    def _dispatch_wallet_intelligence_processed(self, events, signature, slot,
+                                                 source_received_at, decision_received_at,
+                                                 eligible_launches):
+        """Run selected wallet intelligence on timely processed websocket transactions."""
+        summaries = build_transaction_summaries(events, eligible_launches, str(signature), int(slot))
+        dispatched = 0
+        for tx_summary in summaries:
+            if int(tx_summary.get("t_plus") or 0) > TAIL_SECONDS:
+                continue
+            event_ts = float(tx_summary.get("timestamp") or 0)
+            feed_age = float(source_received_at) - event_ts
+            if event_ts <= 0 or not -2.0 <= feed_age <= MAX_FEED_AGE_SECONDS:
+                self.j.write("sniper_wallet_intelligence_skips", {
+                    "mint": tx_summary.get("mint"), "signature": signature,
+                    "slot": slot, "source_mode": "processed_websocket",
+                    "feed_age_seconds": round(feed_age, 6),
+                    "decision": "stale_or_invalid_processed_transaction",
+                })
+                continue
+            tx_summary["observed_at_epoch"] = round(float(decision_received_at), 6)
+            tx_summary["feed_received_at_epoch"] = round(float(source_received_at), 6)
+            tx_summary["feed_latency_seconds"] = round(feed_age, 6)
+            tx_summary["source_mode"] = "processed_websocket"
+            self.j.write("sniper_wallet_intelligence_transactions", tx_summary)
+            result = self.wallet_intelligence_runner.process(tx_summary, observed_at=float(decision_received_at))
+            self.j.write("sniper_wallet_intelligence", {
+                "mint": tx_summary.get("mint"), "signature": tx_summary.get("signature"),
+                "slot": tx_summary.get("slot"), "observed_at_epoch": round(float(decision_received_at), 6),
+                "feed_age_seconds": round(feed_age, 6), "source_mode": "processed_websocket", **result,
+            })
+            dispatched += 1
+        return dispatched
+
     def on_processed_events(self, events, signature, slot, received_at, source_endpoint=""):
         """Dispatch timely processed websocket events to the paper-only four-lane observer.
 
@@ -381,6 +415,16 @@ class Sniper:
             "rejected": result.get("rejected", []),
             "execution_status": execution.get("status"),
             "applied_transactions": self.four_lane_observer.coordinator.applied_transactions,
+        })
+        wallet_dispatch_count = self._dispatch_wallet_intelligence_processed(
+            events, signature, slot, source_received_at,
+            decision_received_ms / 1000.0, eligible_launches
+        )
+        self.j.write("sniper_wallet_intelligence_feed_dispatch", {
+            "signature": str(signature), "slot": slot, "source_mode": "processed_websocket",
+            "summaries_dispatched": wallet_dispatch_count,
+            "source_received_at_epoch": round(source_received_at, 6),
+            "decision_received_at_epoch": round(decision_received_ms / 1000.0, 6),
         })
         self._persist_state()
         return result
@@ -552,13 +596,9 @@ class Sniper:
             )
             self.j.write("sniper_transactions", tx_summary)
             if feed_is_fresh:
-                wi_result = self.wallet_intelligence_runner.process(tx_summary, observed_at=processing_at)
-                self.j.write("sniper_wallet_intelligence", {
-                    "mint": tx_summary.get("mint"), "signature": tx_summary.get("signature"),
-                    "slot": tx_summary.get("slot"), "observed_at_epoch": round(processing_at, 6),
-                    **wi_result,
-                })
-                self.v2_lane.process(tx_summary)  # retained as a diagnostic comparator; not the selected engine.
+                # Selected Wallet Intelligence runs on timely processed websocket data.
+                # Confirmed recovery is archival/diagnostic only for this strategy.
+                self.v2_lane.process(tx_summary)  # diagnostic comparator only.
         # Canonical recovery is retained for audit/research, but it must not
         # gate or replay the processed-websocket four-lane paper observer.
         self.j.write("sniper_four_lane_confirmed_audit", {
