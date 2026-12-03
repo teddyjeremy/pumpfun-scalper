@@ -99,4 +99,9 @@ def test_delayed_exact_curve_entry_exit_and_restart(tmp_path):
     # A profitable executable curve quote creates a delayed exit, never an instant fill.
     mark = row("s6", 15, 105, 101.0, vsol=3_000_000_000, vtoken=800_000_000)
     decision = restored.process(mark)
-    assert decision["decision"] in {"exit_triggered_waiting_delay", "position_marked"}
+    assert decision["decision"] == "exit_triggered_waiting_delay"
+    early = row("s7", 16, 106, 101.4, vsol=3_000_000_000, vtoken=800_000_000)
+    assert restored.process(early)["decision"] == "waiting_delayed_later_slot_exit"
+    eligible = row("s8", 17, 107, 101.6, vsol=3_000_000_000, vtoken=800_000_000)
+    assert restored.process(eligible)["decision"] == "paper_exit_filled"
+    assert restored.position is None
