@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: wallet-intelligence-paper-15m
+  cancel-in-progress: false
+
 jobs:
   capture-analyze:
     runs-on: ubuntu-latest
