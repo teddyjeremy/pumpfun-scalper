@@ -65,8 +65,22 @@ def replay(data_dir, out_dir, stake_usd=1.0, starting_wallet_usd=10.0, gas_usd=0
         received=int(d.get("dispatch_received_ms") or 0)
         raw=sorted(events.get(sig,[]),key=lambda x:x[0])
         txs=summaries.get(sig,[])
-        if not raw or not txs or slot<=0 or received<=0:
-            skipped["missing_replay_inputs"]+=1; continue
+        missing_input = False
+        if not raw:
+            skipped["missing_canonical_events"] += 1
+            missing_input = True
+        if not txs:
+            skipped["missing_transaction_summaries"] += 1
+            missing_input = True
+        if slot <= 0:
+            skipped["invalid_or_missing_dispatch_slot"] += 1
+            missing_input = True
+        if received <= 0:
+            skipped["missing_dispatch_receive_timestamp"] += 1
+            missing_input = True
+        if missing_input:
+            skipped["missing_replay_inputs"] += 1
+            continue
         if seq<=previous:
             skipped["non_increasing_observer_sequence"]+=1; continue
         previous=seq
@@ -102,8 +116,18 @@ def replay(data_dir, out_dir, stake_usd=1.0, starting_wallet_usd=10.0, gas_usd=0
             "win_rate":round(wins/len(exits),6) if exits else None,
             "open_position":state["position"],"pending_order":state["pending"],
             "orders":state["orders"],"fills":state["fills"]}
-    result={"schema_version":1,"paper_only":True,
+    result={"schema_version":2,"paper_only":True,
         "replay_model":"causal four-lane forward observer over recorded actionable canonical feed sequence",
+        "source_run_id":os.environ.get("SNIPER_REPLAY_SOURCE_RUN_ID"),
+        "source_artifact_name":os.environ.get("SNIPER_REPLAY_ARTIFACT_NAME"),
+        "input_coverage":{
+            "applied_dispatch_records":len(dispatches),
+            "unique_dispatch_signatures":len(seen),
+            "canonical_event_signatures":len(events),
+            "transaction_summary_signatures":len(summaries),
+            "usable_dispatch_records":replayed,
+            "records_missing_any_required_input":int(skipped.get("missing_replay_inputs",0)),
+        },
         "sol_usd":sol_usd,"stake_usd":stake_usd,"starting_wallet_usd_per_lane":starting_wallet_usd,
         "gas_usd_round_trip":gas_usd,"entry_delay_ms":delay,"take_profit":tp,
         "stop_loss":sl,"max_hold_ms":hold,"entry_decision_window_seconds":entry_window_seconds,"actionable_dispatch_records":len(dispatches),
