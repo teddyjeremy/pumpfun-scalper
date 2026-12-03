@@ -126,8 +126,16 @@ jobs:
 
           buyer_counts = [int(x.get("buyer_count") or 0) for x in processed]
           net_flows = [float(x.get("net_buy_sol") or x.get("net_flow_sol") or 0.0) for x in processed]
-          ages = [float(x.get("feed_age_seconds") or x.get("age_seconds")) for x in processed
-                  if x.get("feed_age_seconds") is not None or x.get("age_seconds") is not None]
+          ages = []
+          for row in processed:
+              age = row.get("feed_age_seconds")
+              if age is None:
+                  age = row.get("age_seconds")
+              if age is not None:
+                  try:
+                      ages.append(float(age))
+                  except (TypeError, ValueError):
+                      pass
           decisions_by_reason = Counter(str(x.get("reason") or x.get("reject_reason") or x.get("decision") or "unknown") for x in decisions)
           source_modes = counts(decisions, "source_mode")
           telemetry_status = counts(telemetry, "status")
