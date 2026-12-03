@@ -181,3 +181,36 @@ def test_candidate_timeline_rejects_observation_time_regression(tmp_path):
     import pytest
     with pytest.raises(ValueError, match="observed_at_epoch regresses"):
         simulate_dataset(str(tmp_path), run_label="chronology", sol_usd=71.69)
+
+
+def test_replays_transaction_lane_entries_without_recorded_global_sequence(tmp_path):
+    mint = "TxLaneMint"
+    vq, vt, real = 30_000_000_000, 1_000_000_000_000_000, 700_000_000_000_000
+    signal = _buy(mint, "tx-signal", 10, 20_000_000, vq, vt, real)
+    fill = _buy(
+        mint, "tx-fill", 11, 20_000_000,
+        signal["virtual_sol_reserves_raw"],
+        signal["virtual_token_reserves_raw"],
+        signal["real_token_reserves_raw"],
+    )
+    _write_jsonl(tmp_path / "sniper_tape_block_ordered_sniper.jsonl", [signal, fill])
+    _write_jsonl(tmp_path / "sniper_transactions_sniper.jsonl", [
+        {"mint": mint, "signature": "tx-signal", "observation_sequence": 1,
+         "observed_at_epoch": 100.0, "timestamp": 100, "slot": 10},
+        {"mint": mint, "signature": "tx-fill", "observation_sequence": 2,
+         "observed_at_epoch": 100.6, "timestamp": 100, "slot": 11},
+    ])
+    _write_jsonl(tmp_path / "sniper_launches_sniper.jsonl", [])
+    _write_jsonl(tmp_path / "sniper_tx_entries_sniper.jsonl", [
+        {"mint": mint, "symbol": "TX", "entry_signature": "tx-signal",
+         "entry_buy_sol": 0.2},
+    ])
+
+    result = simulate_dataset(
+        str(tmp_path), run_label="transaction-lane", sol_usd=71.69,
+        candidate_file="sniper_tx_entries_sniper.jsonl",
+        min_entry_buy_sol=0.0,
+    )
+    assert result["summary"]["candidate_count"] == 1
+    assert result["summary"]["entries_filled"] == 1
+    assert result["summary"]["open_position_at_capture_end"]["mint"] == mint
