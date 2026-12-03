@@ -214,6 +214,19 @@ jobs:
                   coord=observer.get('coordinator',{})
                   summary={'schema_version':observer.get('schema_version'),'sequence':observer.get('sequence'), 'last_slot':observer.get('last_slot'),'last_received_ms':observer.get('last_received_ms'),'poisoned':observer.get('poisoned'),'poison_reason':observer.get('poison_reason'),'applied_transactions':coord.get('applied_transactions'),'duplicate_transactions':coord.get('duplicate_transactions'),'conflicts':coord.get('conflicts'),'lanes':{k:{'balance':v.get('balance'),'realized':v.get('realized'),'closed':v.get('closed'),'open_position':v.get('position'),'pending_order':v.get('pending'),'orders':len(v.get('orders',[])),'fills':len(v.get('fills',[]))} for k,v in coord.get('wallets',{}).items()}}
                   with open('report/four_lane_observer_summary.json','w',encoding='utf8') as f: json.dump(summary,f,indent=2,sort_keys=True)
+                  shutdown = {
+                      'source_mode': 'processed_websocket',
+                      'processed_feed_errors': int(state.get('processed_feed_errors') or 0),
+                      'observer_poisoned': bool(observer.get('poisoned')),
+                      'applied_transactions': coord.get('applied_transactions'),
+                      'duplicate_transactions': coord.get('duplicate_transactions'),
+                      'conflicts': coord.get('conflicts'),
+                      'sequence': observer.get('sequence'),
+                      'last_slot': observer.get('last_slot'),
+                      'last_received_ms': observer.get('last_received_ms'),
+                  }
+                  with open('data/four_lane_observer_at_shutdown_sniper.jsonl','w',encoding='utf8') as f:
+                      f.write(json.dumps(shutdown,sort_keys=True) + '\\n')
               else:
                   print('No four-lane checkpoint recorded in state file')
           else:
