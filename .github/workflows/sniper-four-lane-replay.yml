@@ -61,6 +61,8 @@ jobs:
       - name: Replay all four lanes with production rules
         env:
           SNIPER_ENTRY_WINDOW_SECONDS: "30"
+          SNIPER_REPLAY_SOURCE_RUN_ID: ${{ github.event.inputs.source_run_id || '46882242576' }}
+          SNIPER_REPLAY_ARTIFACT_NAME: ${{ github.event.inputs.artifact_name || 'pumpfun-launch-sniper-27' }}
           SNIPER_TAKE_PROFIT: "0.20"
           SNIPER_STOP_LOSS: "0.12"
           SNIPER_MAX_HOLD_SECONDS: "30"
