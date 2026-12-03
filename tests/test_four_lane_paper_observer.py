@@ -645,6 +645,7 @@ def test_legacy_observer_checkpoint_restores_with_runtime_entry_window():
     legacy = original.snapshot()
     legacy["schema_version"] = 3
     legacy.pop("entry_window_seconds")
+    legacy.pop("diagnostics")
 
     restored = FourLanePaperObserver.from_snapshot(
         legacy, make_default_adapters(), entry_window_seconds=30
