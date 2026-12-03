@@ -77,6 +77,14 @@ class FourLanePaperObserver:
         buy_sol = float(summary.get("buy_sol") or 0.0)
         net = float(summary.get("net_buy_sol") or 0.0)
         creator_sell = bool(summary.get("creator_sell"))
+        required_attribute = {
+            "A": "rolling_max_launch_age_seconds",
+            "B": "min_buyers",
+            "C": "min_signal_buyers",
+            "D": "rolling_max_launch_age_seconds",
+        }[lane]
+        if not hasattr(adapter, required_attribute):
+            return "adapter_returned_no_intent"
 
         if lane == "A":
             state = pending.get(mint, {}) if mint else {}
