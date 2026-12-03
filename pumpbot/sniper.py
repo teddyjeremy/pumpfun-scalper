@@ -111,6 +111,7 @@ class Sniper:
             name="wallet-intelligence-paper-worker", daemon=True,
         )
         self.wallet_intelligence_worker.start()
+        self.wallet_intelligence_last_slot = 0
         self.j.log(f"Paper wallet conversion snapshot: SOL/USD=${SOL_USD:.6f}; stake=${STAKE_USD:.2f}; starting wallet=${START_WALLET_USD:.2f}")
         self.event_audit = EventIntegrityAudit()
         # Charge half of the configured round-trip network/gas budget at each side.
@@ -394,7 +395,7 @@ class Sniper:
                 self.four_lane_observer.last_received_ms + 1,
             )
 
-        if slot < self.four_lane_observer.last_slot:
+        if slot < self.wallet_intelligence_last_slot:
             self.processed_feed_out_of_order_skips += 1
             self.j.write("sniper_four_lane_dispatch_skips", {
                 "signature": str(signature), "slot": slot,
@@ -406,6 +407,7 @@ class Sniper:
             self._persist_state()
             return None
 
+        self.wallet_intelligence_last_slot = max(self.wallet_intelligence_last_slot, slot)
         discovery_deadline = self.started + DISCOVERY_SECONDS
         eligible_launches = {
             mint: launch for mint, launch in self.launches.items()
