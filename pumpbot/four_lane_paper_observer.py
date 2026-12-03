@@ -51,7 +51,10 @@ class FourLanePaperObserver:
             lane: {"summaries_seen": 0, "entry_window_blocked": 0,
                    "adapter_no_intent": 0, "entry_signals_emitted": 0,
                    "exit_signals_emitted": 0, "orders_submitted": 0,
-                   "orders_rejected": 0, "gate_rejections": {}, "states": {}}
+                   "orders_rejected": 0, "buy_fills": 0, "sell_fills": 0,
+                   "buy_expired": 0, "sell_expired": 0,
+                   "buy_execution_rejected": 0, "sell_execution_rejected": 0,
+                   "gate_rejections": {}, "states": {}}
             for lane in self.REQUIRED_LANES
         }
 
@@ -131,6 +134,8 @@ class FourLanePaperObserver:
             return "no_entry_intent_after_gates"
 
         if lane == "C":
+            if mint in entries:
+                return "exit_order_pending" if entries[mint].get("order_pending") else "position_open_exit_monitoring"
             is_seed = pending_before is None
             if is_seed:
                 if buyers < adapter.min_signal_buyers: return "seed_buyers_below_minimum"
@@ -223,6 +228,15 @@ class FourLanePaperObserver:
         # Apply the transaction once, regardless of how many mint summaries it contains.
         result = self.coordinator.process_transaction(events, signature, slot, received_ms)
         if result.get("status") == "applied":
+            for outcome in result.get("outcomes", []):
+                lane, side, status = outcome.get("lane"), outcome.get("side"), outcome.get("status")
+                if lane in self.diagnostics and side in ("buy", "sell"):
+                    if status == "filled":
+                        self._diag_count(lane, f"{side}_fills")
+                    elif status == "expired":
+                        self._diag_count(lane, f"{side}_expired")
+                    elif status == "rejected":
+                        self._diag_count(lane, f"{side}_execution_rejected")
             # Reconcile strategy state only from confirmed virtual-wallet outcomes.
             # This prevents phantom entries when a buy expires/rejects and prevents
             # losing an open position when a sell intent has not filled yet.
