@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
+from .curve_replay import quote_buy_exact_quote_in
+
 
 @dataclass(frozen=True)
 class WalletProfile:
@@ -128,12 +130,14 @@ class WalletIntelligenceFlowSniper:
     """One chronological signal -> confirmation -> execution decision engine."""
 
     def __init__(self, wallet_intel: WalletIntelligence, *, min_reserve_sol: float,
-                 signal_window_s: int = 3, min_confirmation_buy_sol: float = 0.5,
+                 stake_sol: float, signal_window_s: int = 3, min_confirmation_buy_sol: float = 0.5,
                  min_confirmation_move: float = 0.05, min_execution_buy_sol: float = 1.0):
-        if not math.isfinite(min_reserve_sol) or min_reserve_sol <= 0:
-            raise ValueError("min_reserve_sol must be positive")
+        if (not math.isfinite(min_reserve_sol) or min_reserve_sol <= 0
+                or not math.isfinite(stake_sol) or stake_sol <= 0):
+            raise ValueError("min_reserve_sol and stake_sol must be positive")
         self.wallets = wallet_intel
         self.min_reserve_sol = min_reserve_sol
+        self.stake_sol = stake_sol
         self.signal_window_s = signal_window_s
         self.min_confirmation_buy_sol = min_confirmation_buy_sol
         self.min_confirmation_move = min_confirmation_move
@@ -217,13 +221,20 @@ class WalletIntelligenceFlowSniper:
             self.pending.pop(mint, None)
             return {"decision": "reject", "reason": "portfolio_position_open"}
         self.pending.pop(mint, None)
+        entry_quote = quote_buy_exact_quote_in(
+            int(round(self.stake_sol * 1_000_000_000)),
+            int(tx["final_virtual_sol_reserves_raw"]),
+            int(tx["final_virtual_token_reserves_raw"]),
+            int(tx.get("fee_bps") or 0),
+            int(tx.get("creator_fee_bps") or 0),
+        )
         self.position = {"mint": mint, "signal_signature": pending["signature"],
                          "confirmation_signature": pending.get("confirmation_signature"),
                          "execution_signature": tx["signature"],
-                         "execution_slot": int(tx["slot"]), "status": "paper_entry_candidate"}
+                         "execution_slot": int(tx["slot"]), "entry_quote": entry_quote, "status": "paper_entry_candidate"}
         return {"decision": "paper_entry_candidate", "reason": "all_entry_gates_passed",
                 "mint": mint, "execution_signature": tx["signature"],
-                "execution_slot": int(tx["slot"]), "curve": {
+                "execution_slot": int(tx["slot"]), "entry_quote": entry_quote, "curve": {
                     "virtual_sol_reserves_raw": tx.get("final_virtual_sol_reserves_raw"),
                     "virtual_token_reserves_raw": tx.get("final_virtual_token_reserves_raw"),
                     "fee_bps": tx.get("fee_bps"), "creator_fee_bps": tx.get("creator_fee_bps")}}
