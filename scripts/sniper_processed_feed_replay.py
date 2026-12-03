@@ -292,13 +292,20 @@ def load_processed_event_candidates(
             if kind:
                 events.append((kind, item["event"]))
         summaries = build_transaction_summaries(events, eligible_launches, signature, slot)
+        expected_summaries = int(dispatch.get("summaries_processed") or 0)
+        if len(summaries) != expected_summaries:
+            raise ValueError(
+                f"Reconstructed {len(summaries)} summaries for {signature}, but the observer "
+                f"recorded {expected_summaries}; refusing a non-identical replay."
+            )
+        observer_sequence = int(dispatch.get("observer_sequence") or sequence)
         received_ms = decision_received_ms
         for summary in summaries:
             summary["received_ms"] = received_ms
             summary["slot"] = slot
             summary["feed_latency_seconds"] = source_age
             summary["feed_received_at_epoch"] = float(source_received_at)
-            summary["observation_sequence"] = sequence
+            summary["observation_sequence"] = observer_sequence
         age_for_metrics = float(source_age) if isinstance(source_age, (int, float)) else 0.0
         if source_age is not None:
             feed_ages.append(age_for_metrics)
