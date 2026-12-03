@@ -211,8 +211,8 @@ class WalletIntelligenceFlowSniper:
                     or move < self.min_confirmation_move):
                 self.pending.pop(mint, None)
                 return {"decision": "reject", "reason": "confirmation_quality_failed"}
-            pending.update(stage="confirmed", timestamp=timestamp,
-                           slot=int(tx["slot"]), signature=tx["signature"])
+            pending.update(stage="confirmed", confirmation_timestamp=timestamp,
+                           confirmation_slot=int(tx["slot"]), confirmation_signature=tx["signature"])
             return {"decision": "confirmed", "reason": "confirmation_passed"}
         if float(tx.get("buy_sol") or 0) < self.min_execution_buy_sol or not int(tx.get("buy_count") or 0):
             self.pending.pop(mint, None)
