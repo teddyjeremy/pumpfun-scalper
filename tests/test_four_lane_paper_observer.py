@@ -206,14 +206,15 @@ def test_lane_a_rolling_window_and_cooldown_survive_checkpoint():
     assert restored.adapters["A"].reentry_cooldown_ms == 60000
 
 
-def test_adapter_checkpoint_schema_v4_persists_entry_window():
+def test_adapter_checkpoint_schema_v5_persists_entry_window_and_diagnostics():
     from pumpbot.four_lane_adapters import make_default_adapters
     adapters = make_default_adapters()
     wallets = {lane: VirtualWallet(lane, 10, gas_quote=0) for lane in "ABCD"}
     observer = FourLanePaperObserver(adapters, wallets, entry_window_seconds=30)
     snapshot = observer.snapshot()
-    assert snapshot["schema_version"] == 4
+    assert snapshot["schema_version"] == 5
     assert snapshot["entry_window_seconds"] == 30
+    assert set(snapshot["diagnostics"]) == set("ABCD")
     assert set(snapshot["adapters"]) == set("ABCD")
     restored = FourLanePaperObserver.from_snapshot(snapshot, make_default_adapters())
     assert restored.sequence == observer.sequence
@@ -832,3 +833,21 @@ def test_lane_c_diagnostics_distinguish_seed_gate_from_confirmation_gate():
     assert observer.diagnostics["C"]["gate_rejections"][
         "confirmation_price_move_below_minimum"
     ] == 1
+
+
+def test_observer_checkpoint_schema_v4_migrates_without_diagnostics():
+    from pumpbot.four_lane_adapters import make_default_adapters
+
+    observer = FourLanePaperObserver(
+        make_default_adapters(),
+        {lane: VirtualWallet(lane, 10, gas_quote=0) for lane in "ABCD"},
+        entry_window_seconds=30,
+    )
+    legacy = observer.snapshot()
+    legacy["schema_version"] = 4
+    legacy.pop("diagnostics")
+    restored = FourLanePaperObserver.from_snapshot(
+        legacy, make_default_adapters()
+    )
+    assert restored.entry_window_seconds == 30
+    assert all(restored.diagnostics[lane]["summaries_seen"] == 0 for lane in "ABCD")
