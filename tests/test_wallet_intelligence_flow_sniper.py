@@ -169,11 +169,11 @@ def test_selected_wallet_strategy_rejects_stale_processed_transactions(monkeypat
         "mint": Launch(mint="mint", created_at=100, creator="creator",
                        symbol="TEST", name="Test", create_signature="create")
     }
-    events = [("trade", {"mint":"mint","timestamp":90,"user":"buyer-a","is_buy":True,
+    events = [("trade", {"mint":"mint","timestamp":101,"user":"buyer-a","is_buy":True,
                          "sol_amount":1_000_000_000,"token_amount":100_000_000,
                          "virtual_sol_reserves":2_000_000_000,
                          "virtual_token_reserves":1_000_000_000})]
-    count = bot._dispatch_wallet_intelligence_processed(events, "stale", 49, 101.0, 101.0, bot.launches)
+    count = bot._dispatch_wallet_intelligence_processed(events, "stale", 49, 110.0, 110.0, bot.launches)
     assert count == 0
     assert bot.wallet_intelligence_runner.calls == []
     assert any(name == "sniper_wallet_intelligence_skips" for name, _ in bot.j.records)
