@@ -1,4 +1,4 @@
-name: Helius 10-minute smoke then 1-hour wallet-intelligence paper observation
+name: Helius 10-minute smoke then 30-minute wallet-intelligence paper observation
 
 on:
   workflow_dispatch:
@@ -82,6 +82,7 @@ jobs:
           root = "smoke-data"
           telemetry = os.path.join(root, "sniper_feed_telemetry_sniper.jsonl")
           transactions = os.path.join(root, "sniper_transactions_sniper.jsonl")
+          processed_transactions = os.path.join(root, "sniper_wallet_intelligence_transactions_sniper.jsonl")
           wallet_decisions = os.path.join(root, "sniper_wallet_intelligence_sniper.jsonl")
           def rows(path):
               if not os.path.exists(path):
@@ -94,6 +95,7 @@ jobs:
               return out
           events = rows(telemetry)
           txs = rows(transactions)
+          processed_txs = rows(processed_transactions)
           connected = sum(x.get("status") == "connected" for x in events)
           decoded = sum(x.get("status") == "decoded" for x in events)
           if connected < 1:
@@ -103,9 +105,10 @@ jobs:
           if not txs:
               raise SystemExit("SMOKE FAILED: no canonical launch transaction summary was produced; do not start the 1-hour run.")
           decisions = rows(wallet_decisions)
-          if not decisions:
-              raise SystemExit("SMOKE FAILED: wallet-intelligence engine produced no decisions; do not start the 1-hour run.")
-          print(f"SMOKE PASSED: connections={connected}, decoded_notifications={decoded}, canonical_transaction_summaries={len(txs)}, wallet_intelligence_decisions={len(decisions)}")
+          processed_decisions = [x for x in decisions if x.get("source_mode") == "processed_websocket"]
+          if not processed_txs or not processed_decisions:
+              raise SystemExit("SMOKE FAILED: selected Wallet Intelligence strategy did not evaluate any timely processed-feed transaction; do not start the 30-minute run.")
+          print(f"SMOKE PASSED: connections={connected}, decoded_notifications={decoded}, confirmed_archive_summaries={len(txs)}, timely_strategy_summaries={len(processed_txs)}, timely_strategy_decisions={len(processed_decisions)}")
           PY
 
       - name: Save smoke-run diagnostics
@@ -117,25 +120,25 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Run 1-hour selected sniper observation (paper only)
+      - name: Run 30-minute selected sniper observation (paper only)
         env:
           DATA_DIR: ./hour-data
-          SNIPER_DISCOVERY_SECONDS: "3600"
+          SNIPER_DISCOVERY_SECONDS: "1800"
           SNIPER_TAIL_SECONDS: "600"
         shell: bash
         run: |
-          echo "10-minute smoke gate passed. Starting the 60-minute paper observation plus 10-minute tail."
-          timeout --signal=INT --kill-after=120s 4320s python -m pumpbot.sniper
+          echo "10-minute smoke gate passed. Starting the 30-minute paper observation plus 10-minute tail."
+          timeout --signal=INT --kill-after=120s 3000s python -m pumpbot.sniper
 
-      - name: Generate 1-hour observation report
+      - name: Generate 30-minute observation report
         if: always()
         run: python scripts/sniper_report.py --data-dir ./hour-data --out ./report
 
-      - name: Upload 1-hour tapes, checkpoint and reports
+      - name: Upload 30-minute tapes, checkpoint and reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: helius-paper-hourly-${{ github.run_number }}
+          name: helius-paper-30m-${{ github.run_number }}
           path: |
             hour-data/
             report/
