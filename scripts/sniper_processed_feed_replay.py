@@ -198,8 +198,6 @@ def load_processed_event_candidates(
     """Rebuild candidates from the exact event payloads used by the production fast path."""
     event_path = os.path.join(data_dir, "sniper_processed_events_sniper.jsonl")
     event_rows = read_jsonl(event_path)
-    if not event_rows:
-        return [], {}, []
 
     dispatch_path = os.path.join(data_dir, "sniper_four_lane_dispatch_sniper.jsonl")
     dispatch_rows = read_jsonl(dispatch_path)
@@ -216,6 +214,8 @@ def load_processed_event_candidates(
         and row.get("signature")
     }
     event_signatures = {str(row.get("signature")) for row in event_rows if row.get("signature")}
+    if not event_rows and not applied_dispatches:
+        return [], {}, []
     missing_events = sorted(set(applied_dispatches) - event_signatures)
     if missing_events:
         raise ValueError(
