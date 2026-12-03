@@ -5,6 +5,8 @@ import asyncio
 import hashlib
 import json
 import os
+import queue
+import threading
 import time
 from dataclasses import dataclass, asdict
 
@@ -103,6 +105,13 @@ class Sniper:
             max_hold_s=MAX_HOLD_SECONDS,
             gas_sol=(ROUND_TRIP_GAS_USD / SOL_USD),
         )
+        self.wallet_intelligence_queue = queue.Queue()
+        self.wallet_intelligence_worker = threading.Thread(
+            target=self._wallet_intelligence_worker_loop,
+            name="wallet-intelligence-paper-worker", daemon=True,
+        )
+        self.wallet_intelligence_worker.start()
+        self.wallet_intelligence_last_slot = 0
         self.j.log(f"Paper wallet conversion snapshot: SOL/USD=${SOL_USD:.6f}; stake=${STAKE_USD:.2f}; starting wallet=${START_WALLET_USD:.2f}")
         self.event_audit = EventIntegrityAudit()
         # Charge half of the configured round-trip network/gas budget at each side.
@@ -214,6 +223,69 @@ class Sniper:
     def _skip(self, reason: str):
         self.stats["skips"][reason] = self.stats["skips"].get(reason, 0) + 1
 
+
+
+    def _wallet_intelligence_worker_loop(self):
+        while True:
+            item = self.wallet_intelligence_queue.get()
+            try:
+                if item is None:
+                    return
+                tx_summary, observed_at = item
+                result = self.wallet_intelligence_runner.process(tx_summary, observed_at=observed_at)
+                self.j.write("sniper_wallet_intelligence", {
+                    "mint": tx_summary.get("mint"), "signature": tx_summary.get("signature"),
+                    "slot": tx_summary.get("slot"), "observed_at_epoch": round(float(observed_at), 6),
+                    "feed_age_seconds": tx_summary.get("feed_latency_seconds"),
+                    "source_mode": "processed_websocket", **result,
+                })
+            except Exception as exc:
+                self.j.write("sniper_wallet_intelligence_worker_errors", {
+                    "error_type": type(exc).__name__, "error": str(exc),
+                    "mint": item[0].get("mint") if item else None,
+                    "signature": item[0].get("signature") if item else None,
+                })
+                self.j.log(f"wallet-intelligence worker error: {type(exc).__name__}: {exc}")
+            finally:
+                self.wallet_intelligence_queue.task_done()
+
+    def _stop_wallet_intelligence_worker(self):
+        worker = getattr(self, "wallet_intelligence_worker", None)
+        if worker and worker.is_alive():
+            self.wallet_intelligence_queue.join()
+            self.wallet_intelligence_queue.put(None)
+            worker.join(timeout=30)
+            if worker.is_alive():
+                raise RuntimeError("wallet-intelligence worker did not stop cleanly")
+
+    def _dispatch_wallet_intelligence_processed(self, events, signature, slot,
+                                                 source_received_at, decision_received_at,
+                                                 eligible_launches):
+        """Queue fresh processed-feed summaries for ordered off-loop evaluation."""
+        summaries = build_transaction_summaries(events, eligible_launches, str(signature), int(slot))
+        dispatched = 0
+        for tx_summary in summaries:
+            if int(tx_summary.get("t_plus") or 0) > TAIL_SECONDS:
+                continue
+            event_ts = float(tx_summary.get("timestamp") or 0)
+            feed_age = float(source_received_at) - event_ts
+            if event_ts <= 0 or not -2.0 <= feed_age <= MAX_FEED_AGE_SECONDS:
+                self.j.write("sniper_wallet_intelligence_skips", {
+                    "mint": tx_summary.get("mint"), "signature": signature,
+                    "slot": slot, "source_mode": "processed_websocket",
+                    "feed_age_seconds": round(feed_age, 6),
+                    "decision": "stale_or_invalid_processed_transaction",
+                })
+                continue
+            tx_summary["observed_at_epoch"] = round(float(decision_received_at), 6)
+            tx_summary["feed_received_at_epoch"] = round(float(source_received_at), 6)
+            tx_summary["feed_latency_seconds"] = round(feed_age, 6)
+            tx_summary["source_mode"] = "processed_websocket"
+            self.j.write("sniper_wallet_intelligence_transactions", tx_summary)
+            self.wallet_intelligence_queue.put((tx_summary, float(decision_received_at)))
+            dispatched += 1
+        return dispatched
+
     def on_processed_events(self, events, signature, slot, received_at, source_endpoint=""):
         """Dispatch timely processed websocket events to the paper-only four-lane observer.
 
@@ -323,7 +395,7 @@ class Sniper:
                 self.four_lane_observer.last_received_ms + 1,
             )
 
-        if slot < self.four_lane_observer.last_slot:
+        if slot < self.wallet_intelligence_last_slot:
             self.processed_feed_out_of_order_skips += 1
             self.j.write("sniper_four_lane_dispatch_skips", {
                 "signature": str(signature), "slot": slot,
@@ -335,6 +407,7 @@ class Sniper:
             self._persist_state()
             return None
 
+        self.wallet_intelligence_last_slot = max(self.wallet_intelligence_last_slot, slot)
         discovery_deadline = self.started + DISCOVERY_SECONDS
         eligible_launches = {
             mint: launch for mint, launch in self.launches.items()
@@ -359,6 +432,16 @@ class Sniper:
             "events": [{"kind": kind, "event": event} for kind, event in events],
         })
         # Timer state is advanced on the same decision clock used by the observer.
+        wallet_dispatch_count = self._dispatch_wallet_intelligence_processed(
+            events, signature, slot, source_received_at,
+            decision_received_ms / 1000.0, eligible_launches
+        )
+        self.j.write("sniper_wallet_intelligence_feed_dispatch", {
+            "signature": str(signature), "slot": slot, "source_mode": "processed_websocket",
+            "summaries_dispatched": wallet_dispatch_count,
+            "source_received_at_epoch": round(source_received_at, 6),
+            "decision_received_at_epoch": round(decision_received_ms / 1000.0, 6),
+        })
         self.four_lane_observer.timer_tick(decision_received_ms)
         result = self.four_lane_observer.process_canonical_transaction(
             events, eligible_launches, str(signature), slot, decision_received_ms
@@ -552,13 +635,9 @@ class Sniper:
             )
             self.j.write("sniper_transactions", tx_summary)
             if feed_is_fresh:
-                wi_result = self.wallet_intelligence_runner.process(tx_summary, observed_at=processing_at)
-                self.j.write("sniper_wallet_intelligence", {
-                    "mint": tx_summary.get("mint"), "signature": tx_summary.get("signature"),
-                    "slot": tx_summary.get("slot"), "observed_at_epoch": round(processing_at, 6),
-                    **wi_result,
-                })
-                self.v2_lane.process(tx_summary)  # retained as a diagnostic comparator; not the selected engine.
+                # Selected Wallet Intelligence runs on timely processed websocket data.
+                # Confirmed recovery is archival/diagnostic only for this strategy.
+                self.v2_lane.process(tx_summary)  # diagnostic comparator only.
         # Canonical recovery is retained for audit/research, but it must not
         # gate or replay the processed-websocket four-lane paper observer.
         self.j.write("sniper_four_lane_confirmed_audit", {
@@ -1135,8 +1214,6 @@ class Sniper:
                     f"canonical recovery enqueue failed for {signature}: "
                     f"{type(exc).__name__}: {exc}"
                 )
-            if self.four_lane_observer.poisoned:
-                return
             try:
                 self.on_processed_events(events, signature, slot, received_at, source_endpoint)
             except Exception as exc:
@@ -1166,7 +1243,9 @@ class Sniper:
                 self.timer_tick()
                 self.prune_expired_launches()
                 self.j.status({
-                    "strategy": "pumpfun_launch_sniper_v1", "mode": "paper",
+                    "strategy": "wallet_intelligence_flow_sniper_v1", "mode": "paper",
+                    "strategy_source_mode": "processed_websocket",
+                    "wallet_intelligence_queue_depth": self.wallet_intelligence_queue.qsize(),
                     "elapsed_seconds": round(time.time() - self.started, 1),
                     "discovery_seconds": DISCOVERY_SECONDS, "tail_seconds": TAIL_SECONDS,
                     "wallet_usd": round(self.wallet, 6), "open_mint": self.open_mint,
@@ -1175,6 +1254,8 @@ class Sniper:
         finally:
             feed_task.cancel()
             await asyncio.gather(feed_task, return_exceptions=True)
+            # Drain ordered SQLite worker after feed intake has stopped.
+            self._stop_wallet_intelligence_worker()
             # Stop feed intake first, then let confirmed-slot recovery drain
             # its queue and deferred overflow backlog within the graceful buffer.
             stop_task = asyncio.create_task(recovery.stop(
@@ -1203,7 +1284,9 @@ class Sniper:
             # Persist final observer and lane state after recovery has stopped.
             self._persist_state()
             self.j.status({
-                "strategy": "pumpfun_launch_sniper_v1", "mode": "paper", "wallet_usd": round(self.wallet, 6),
+                "strategy": "wallet_intelligence_flow_sniper_v1", "mode": "paper",
+                "strategy_source_mode": "processed_websocket", "wallet_intelligence_queue_depth": 0,
+                "wallet_usd": round(self.wallet, 6),
                 "stats": self.stats, "shutdown": True, "launches_tracked": len(self.launches),
                 "forward_recovery": recovery_report,
                 "open_position_at_shutdown": self.position,
