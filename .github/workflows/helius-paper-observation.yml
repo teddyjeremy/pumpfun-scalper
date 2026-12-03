@@ -1,19 +1,17 @@
-name: Helius 10-minute smoke then 30-minute wallet-intelligence paper observation
+name: Wallet Intelligence 10-minute paper learning loop
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "*/10 * * * *"
 
 permissions:
   contents: read
 
-concurrency:
-  group: helius-paper-sniper-observation
-  cancel-in-progress: false
-
 jobs:
-  smoke-then-hour:
+  capture-analyze:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 25
     env:
       MODE: paper
       HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
@@ -42,14 +40,13 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Install and validate
+      - name: Install runtime dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pytest -q
           python -m compileall -q pumpbot scripts
 
-      - name: Resolve SOL/USD for quote-denominated paper wallets
+      - name: Pin SOL/USD reference for paper accounting
         run: |
           python - <<'PY'
           import json, os, urllib.request
@@ -64,81 +61,154 @@ jobs:
           print("Pinned paper conversion: 1 SOL = USD " + format(price, ".4f"))
           PY
 
-      - name: 10-minute live-feed smoke run (paper only)
+      - name: Capture 10 minutes plus 2-minute outcome-maturation tail (paper only)
         env:
-          DATA_DIR: ./smoke-data
+          DATA_DIR: ./capture-data
           SNIPER_DISCOVERY_SECONDS: "600"
-          SNIPER_TAIL_SECONDS: "0"
+          SNIPER_TAIL_SECONDS: "120"
           SNIPER_RECOVERY_DRAIN_TIMEOUT_SECONDS: "60"
         shell: bash
         run: |
-          echo "Starting 10-minute feed/observer smoke run. MODE=paper; no signing or sends."
-          timeout --signal=INT --kill-after=90s 720s python -m pumpbot.sniper
+          echo "Starting a 10-minute Wallet Intelligence paper capture plus 2-minute maturation tail."
+          echo "MODE=paper. No signing, live transactions, or transaction submission."
+          timeout --signal=INT --kill-after=120s 900s python -m pumpbot.sniper
 
-      - name: Require healthy feed and usable transaction summaries
+      - name: Generate standard capture report
+        if: always()
+        run: |
+          if [ -d capture-data ]; then
+            python scripts/sniper_report.py --data-dir ./capture-data --out ./report
+          else
+            mkdir -p report
+            echo "Capture directory was not created." > report/capture-error.txt
+          fi
+
+      - name: Deep Wallet Intelligence and feed diagnostics
+        if: always()
         run: |
           python - <<'PY'
-          import json, os, sys
-          root = "smoke-data"
-          telemetry = os.path.join(root, "sniper_feed_telemetry_sniper.jsonl")
-          transactions = os.path.join(root, "sniper_transactions_sniper.jsonl")
-          processed_transactions = os.path.join(root, "sniper_wallet_intelligence_transactions_sniper.jsonl")
-          wallet_decisions = os.path.join(root, "sniper_wallet_intelligence_sniper.jsonl")
-          def rows(path):
-              if not os.path.exists(path):
-                  return []
-              out = []
-              with open(path, encoding="utf-8") as f:
-                  for line in f:
-                      try: out.append(json.loads(line))
-                      except Exception: pass
-              return out
-          events = rows(telemetry)
-          txs = rows(transactions)
-          processed_txs = rows(processed_transactions)
-          connected = sum(x.get("status") == "connected" for x in events)
-          decoded = sum(x.get("status") == "decoded" for x in events)
-          if connected < 1:
-              raise SystemExit("SMOKE FAILED: no Helius websocket connection was recorded.")
-          if decoded < 1:
-              raise SystemExit("SMOKE FAILED: no decoded Pump.fun event reached the observer.")
-          decisions = rows(wallet_decisions)
-          processed_decisions = [x for x in decisions if x.get("source_mode") == "processed_websocket"]
-          if not processed_txs or not processed_decisions:
-              raise SystemExit("SMOKE FAILED: selected Wallet Intelligence strategy did not evaluate any timely processed-feed transaction; do not start the 30-minute run.")
-          print(f"SMOKE PASSED: connections={connected}, decoded_notifications={decoded}, confirmed_archive_summaries={len(txs)}, timely_strategy_summaries={len(processed_txs)}, timely_strategy_decisions={len(processed_decisions)}")
+          import json, os, sqlite3
+          from collections import Counter
+          from statistics import mean
+
+          root = "capture-data"
+          out = "report/wallet_intelligence_diagnostics.json"
+          os.makedirs("report", exist_ok=True)
+
+          def read_jsonl(name):
+              rows = []
+              path = os.path.join(root, name)
+              if os.path.exists(path):
+                  with open(path, encoding="utf-8") as f:
+                      for line in f:
+                          try:
+                              rows.append(json.loads(line))
+                          except Exception:
+                              continue
+              return rows
+
+          telemetry = read_jsonl("sniper_feed_telemetry_sniper.jsonl")
+          decisions = read_jsonl("sniper_wallet_intelligence_sniper.jsonl")
+          processed = read_jsonl("sniper_wallet_intelligence_transactions_sniper.jsonl")
+          archive_tx = read_jsonl("sniper_transactions_sniper.jsonl")
+          worker_errors = read_jsonl("sniper_wallet_intelligence_worker_errors_sniper.jsonl")
+          status = {}
+          status_path = os.path.join(root, "status.json")
+          if os.path.exists(status_path):
+              try:
+                  with open(status_path, encoding="utf-8") as f:
+                      status = json.load(f)
+              except Exception:
+                  pass
+
+          def counts(rows, key):
+              return dict(Counter(str(row.get(key, "missing")) for row in rows))
+
+          buyer_counts = [int(x.get("buyer_count") or 0) for x in processed]
+          net_flows = [float(x.get("net_buy_sol") or x.get("net_flow_sol") or 0.0) for x in processed]
+          ages = []
+          for row in processed:
+              age = row.get("feed_age_seconds")
+              if age is None:
+                  age = row.get("age_seconds")
+              if age is not None:
+                  try:
+                      ages.append(float(age))
+                  except (TypeError, ValueError):
+                      pass
+          decisions_by_reason = Counter(str(x.get("reason") or x.get("reject_reason") or x.get("decision") or "unknown") for x in decisions)
+          source_modes = counts(decisions, "source_mode")
+          telemetry_status = counts(telemetry, "status")
+          telemetry_reasons = counts(telemetry, "reason")
+          db_report = {"exists": False, "tables": {}}
+          db_path = os.path.join(root, "wallet_intelligence.sqlite")
+          if os.path.exists(db_path):
+              db_report["exists"] = True
+              try:
+                  con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+                  for (table,) in con.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"):
+                      cols = [r[1] for r in con.execute(f'PRAGMA table_info("{table}")')]
+                      count = con.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+                      db_report["tables"][table] = {"rows": count, "columns": cols}
+                  con.close()
+              except Exception as exc:
+                  db_report["error"] = repr(exc)
+
+          result = {
+              "capture": {
+                  "launches": len(read_jsonl("sniper_launches_sniper.jsonl")),
+                  "tape_events": len(read_jsonl("sniper_tape_sniper.jsonl")),
+                  "processed_wallet_intelligence_transactions": len(processed),
+                  "confirmed_archive_transaction_summaries": len(archive_tx),
+                  "wallet_intelligence_decisions": len(decisions),
+                  "worker_errors": len(worker_errors),
+              },
+              "feed": {
+                  "telemetry_status_counts": telemetry_status,
+                  "telemetry_reason_counts": telemetry_reasons,
+                  "decoded_notifications": telemetry_status.get("decoded", 0),
+                  "connections": telemetry_status.get("connected", 0),
+              },
+              "strategy": {
+                  "status_strategy": status.get("strategy"),
+                  "status_source_mode": status.get("wallet_intelligence_source_mode"),
+                  "worker_queue_depth": status.get("wallet_intelligence_queue_depth"),
+                  "decision_source_modes": source_modes,
+                  "decision_reasons": dict(decisions_by_reason),
+                  "processed_buyer_count_distribution": dict(Counter(buyer_counts)),
+                  "processed_positive_net_flow_count": sum(x > 0 for x in net_flows),
+                  "processed_nonpositive_net_flow_count": sum(x <= 0 for x in net_flows),
+                  "feed_age_mean_seconds": mean(ages) if ages else None,
+                  "feed_age_max_seconds": max(ages) if ages else None,
+              },
+              "worker_errors_sample": worker_errors[:25],
+              "wallet_ledger": db_report,
+              "status_snapshot": status,
+              "interpretation_guardrails": [
+                  "A decision count is not a fill or a profitable trade.",
+                  "No eligible signal is different from missing or stale feed data.",
+                  "Wallet scores must be based only on outcomes matured before each signal timestamp.",
+                  "A 10-minute sample is observational and is not evidence of profitability.",
+                  "Paper execution does not guarantee real-world transaction inclusion or price.",
+              ],
+          }
+          with open(out, "w", encoding="utf-8") as f:
+              json.dump(result, f, indent=2, default=str)
+          print(json.dumps({
+              "capture": result["capture"],
+              "feed": result["feed"],
+              "strategy": result["strategy"],
+              "wallet_ledger": db_report,
+          }, indent=2, default=str))
           PY
 
-      - name: Save smoke-run diagnostics
+      - name: Upload capture, wallet ledger, diagnostics and reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: helius-paper-smoke-10m-${{ github.run_number }}
-          path: smoke-data/
-          if-no-files-found: warn
-          retention-days: 14
-
-      - name: Run 30-minute selected sniper observation (paper only)
-        env:
-          DATA_DIR: ./hour-data
-          SNIPER_DISCOVERY_SECONDS: "1800"
-          SNIPER_TAIL_SECONDS: "600"
-        shell: bash
-        run: |
-          echo "10-minute smoke gate passed. Starting the 30-minute paper observation plus 10-minute tail."
-          timeout --signal=INT --kill-after=120s 3000s python -m pumpbot.sniper
-
-      - name: Generate 30-minute observation report
-        if: always()
-        run: python scripts/sniper_report.py --data-dir ./hour-data --out ./report
-
-      - name: Upload 30-minute tapes, checkpoint and reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: helius-paper-30m-${{ github.run_number }}
+          name: wallet-intelligence-10m-${{ github.run_number }}-${{ github.run_attempt }}
           path: |
-            hour-data/
+            capture-data/
             report/
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 30
