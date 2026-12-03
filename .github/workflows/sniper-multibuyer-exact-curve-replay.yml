@@ -1,0 +1,59 @@
+name: Sniper historical multi-buyer exact curve replay
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - research/unified-sniper-one-bot
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out research branch
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download complete Run 16 capture
+        uses: actions/download-artifact@v4
+        with:
+          name: pumpfun-launch-sniper-16
+          path: /tmp/run16
+          repository: teddyjeremy/pumpfun-scalper
+          run-id: 46116613167
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download complete Run 17 capture
+        uses: actions/download-artifact@v4
+        with:
+          name: pumpfun-launch-sniper-17
+          path: /tmp/run17
+          repository: teddyjeremy/pumpfun-scalper
+          run-id: 46151642812
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Replay multi-buyer transaction lane with exact curve quotes
+        run: |
+          python scripts/sniper_multibuyer_curve_replay.py \
+            --run16-data /tmp/run16/data \
+            --run17-data /tmp/run17/data \
+            --out report/sniper_multibuyer_exact_curve_replay
+
+      - name: Upload replay report
+        uses: actions/upload-artifact@v4
+        with:
+          name: sniper-multibuyer-exact-curve-replay
+          path: report/sniper_multibuyer_exact_curve_replay/
+          if-no-files-found: error
