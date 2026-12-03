@@ -854,3 +854,34 @@ def test_observer_checkpoint_schema_v4_migrates_without_diagnostics():
     )
     assert restored.entry_window_seconds == 30
     assert all(restored.diagnostics[lane]["summaries_seen"] == 0 for lane in "ABCD")
+
+
+def test_lane_b_and_d_candidate_state_is_measured_as_nonconfirming():
+    from pumpbot.four_lane_adapters import make_default_adapters
+
+    adapters = make_default_adapters(
+        stake=0.01, delay_ms=10, min_buyers=2, min_buy_sol=0.5
+    )
+    observer = FourLanePaperObserver(
+        adapters, {lane: VirtualWallet(lane, 10, gas_quote=0) for lane in "ABCD"},
+        entry_window_seconds=30,
+    )
+    one_buyer = {
+        "mint": "ONE-BUYER", "signature": "one", "received_ms": 100,
+        "slot": 1, "t_plus": 1, "buyer_count": 1,
+        "buyer_wallets": ["w1"], "first_buyer_wallet": "w1",
+        "buy_sol": 0.1, "net_buy_sol": 0.1, "creator_sell": False,
+        "final_price_sol": 1e-8,
+    }
+    observer.process_transaction(one_buyer, ev(), "one", 1, 100)
+    for lane in ("B", "D"):
+        assert observer.diagnostics[lane]["gate_rejections"][
+            "candidate_recorded_but_no_confirmation_path"
+        ] == 1
+        assert "ONE-BUYER" in adapters[lane].pending
+
+    observer.timer_tick(3101)
+    for lane in ("B", "D"):
+        assert observer.diagnostics[lane]["gate_rejections"][
+            "candidate_state_expired_without_confirmation_path"
+        ] == 1
