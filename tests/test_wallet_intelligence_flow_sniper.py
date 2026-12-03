@@ -177,3 +177,51 @@ def test_selected_wallet_strategy_rejects_stale_processed_transactions(monkeypat
     assert count == 0
     assert bot.wallet_intelligence_runner.calls == []
     assert any(name == "sniper_wallet_intelligence_skips" for name, _ in bot.j.records)
+
+
+
+def test_processed_dispatch_reports_unregistered_mints_without_fabricating_launches(monkeypatch):
+    monkeypatch.setenv("SNIPER_SOL_USD", "150")
+    from pumpbot.sniper import Launch, Sniper
+    import queue
+
+    class Journal:
+        def __init__(self): self.records = []
+        def write(self, name, payload): self.records.append((name, payload))
+
+    class Runner:
+        def process(self, value, *, observed_at):
+            return {"decision": "signal"}
+
+    bot = Sniper.__new__(Sniper)
+    bot.j = Journal()
+    bot.wallet_intelligence_runner = Runner()
+    bot.wallet_intelligence_queue = queue.Queue()
+    bot.launches = {
+        "known": Launch(mint="known", created_at=100, creator="creator",
+                        symbol="KNOWN", name="Known", create_signature="create")
+    }
+    events = [
+        ("trade", {"mint":"known","timestamp":101,"user":"buyer-a","is_buy":True,
+                   "sol_amount":700_000_000,"token_amount":100_000_000,
+                   "virtual_sol_reserves":2_000_000_000,"virtual_token_reserves":1_000_000_000}),
+        ("trade", {"mint":"missing","timestamp":101,"user":"buyer-b","is_buy":True,
+                   "sol_amount":600_000_000,"token_amount":90_000_000,
+                   "virtual_sol_reserves":2_600_000_000,"virtual_token_reserves":910_000_000}),
+    ]
+    count = bot._dispatch_wallet_intelligence_processed(
+        events, "coverage-sig", 50, 101.2, 101.25, bot.launches
+    )
+    assert count == 1
+    coverage = [row for name, row in bot.j.records
+                if name == "sniper_wallet_intelligence_coverage"][-1]
+    assert coverage["trade_event_count"] == 2
+    assert coverage["unique_trade_mints"] == 2
+    assert coverage["registered_trade_mints"] == 1
+    assert coverage["missing_launch_registry_mints"] == 1
+    assert coverage["missing_mints_sample"] == ["missing"]
+    skips = [row for name, row in bot.j.records
+             if name == "sniper_wallet_intelligence_skips"]
+    assert any(row["mint"] == "missing"
+               and row["decision"] == "processed_trade_missing_launch_registry"
+               for row in skips)

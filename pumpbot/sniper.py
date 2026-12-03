@@ -262,14 +262,36 @@ class Sniper:
                                                  source_received_at, decision_received_at,
                                                  eligible_launches):
         """Queue fresh processed-feed summaries for ordered off-loop evaluation."""
+        trade_events = [event for kind, event in events if kind == "trade"]
+        trade_mints = sorted({str(event.get("mint")) for event in trade_events if event.get("mint")})
+        registered_mints = sorted(set(trade_mints) & set(eligible_launches))
+        missing_mints = sorted(set(trade_mints) - set(eligible_launches))
+        for mint in missing_mints:
+            self.j.write("sniper_wallet_intelligence_skips", {
+                "mint": mint, "signature": signature, "slot": slot,
+                "source_mode": "processed_websocket",
+                "decision": "processed_trade_missing_launch_registry",
+                "event_count": sum(1 for event in trade_events if str(event.get("mint")) == mint),
+            })
+
         summaries = build_transaction_summaries(events, eligible_launches, str(signature), int(slot))
         dispatched = 0
+        outside_tail = 0
+        stale = 0
         for tx_summary in summaries:
             if int(tx_summary.get("t_plus") or 0) > TAIL_SECONDS:
+                outside_tail += 1
+                self.j.write("sniper_wallet_intelligence_skips", {
+                    "mint": tx_summary.get("mint"), "signature": signature,
+                    "slot": slot, "source_mode": "processed_websocket",
+                    "t_plus": tx_summary.get("t_plus"), "tail_seconds": TAIL_SECONDS,
+                    "decision": "processed_trade_outside_launch_tail",
+                })
                 continue
             event_ts = float(tx_summary.get("timestamp") or 0)
             feed_age = float(source_received_at) - event_ts
             if event_ts <= 0 or not -2.0 <= feed_age <= MAX_FEED_AGE_SECONDS:
+                stale += 1
                 self.j.write("sniper_wallet_intelligence_skips", {
                     "mint": tx_summary.get("mint"), "signature": signature,
                     "slot": slot, "source_mode": "processed_websocket",
@@ -284,6 +306,20 @@ class Sniper:
             self.j.write("sniper_wallet_intelligence_transactions", tx_summary)
             self.wallet_intelligence_queue.put((tx_summary, float(decision_received_at)))
             dispatched += 1
+        self.j.write("sniper_wallet_intelligence_coverage", {
+            "signature": str(signature), "slot": int(slot),
+            "source_mode": "processed_websocket",
+            "trade_event_count": len(trade_events),
+            "unique_trade_mints": len(trade_mints),
+            "registered_trade_mints": len(registered_mints),
+            "missing_launch_registry_mints": len(missing_mints),
+            "missing_mints_sample": missing_mints[:20],
+            "summaries_built": len(summaries),
+            "summaries_dispatched": dispatched,
+            "outside_tail_summaries": outside_tail,
+            "stale_summaries": stale,
+            "eligible_launch_count": len(eligible_launches),
+        })
         return dispatched
 
     def on_processed_events(self, events, signature, slot, received_at, source_endpoint=""):
@@ -538,6 +574,8 @@ class Sniper:
                     "created_at": c.created_at, "create_signature": signature, "slot": slot or 0,
                     "quote_mint": c.quote_mint, "is_mayhem_mode": c.is_mayhem_mode,
                     "is_cashback_enabled": c.is_cashback_enabled,
+                    "discovery_source": "confirmed_recovery",
+                    "recovery_processing_delay_seconds": round(max(0.0, processing_at - source_received_at), 6),
                     "decision": "watching" if c.quote_mint == SOL else "observe_only_non_sol_quote",
                 })
             elif kind == "trade":
