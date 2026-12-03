@@ -155,3 +155,40 @@ def test_events_from_transaction_prefers_complete_pump_event_cpi_over_logs():
     assert [event["virtual_sol_reserves"] for _kind, event in events] == [
         40 * 10 ** 9, 40_100_000_000,
     ]
+
+
+
+def test_feed_decodes_full_processed_transaction_notification():
+    from pumpbot.feed import Feed
+
+    raw_event = _trade_event()
+    transaction = {
+        "transaction": {
+            "message": {
+                "accountKeys": [{"pubkey": PUMP_PROGRAM_ID}],
+                "instructions": [],
+            }
+        },
+        "meta": {
+            "err": None,
+            "loadedAddresses": {"writable": [], "readonly": []},
+            "innerInstructions": [{
+                "index": 0,
+                "instructions": [{
+                    "programIdIndex": 0,
+                    "accounts": [],
+                    "data": base58.b58encode(ANCHOR_EVENT_IX_TAG + raw_event).decode(),
+                }],
+            }],
+            "logMessages": [],
+        },
+    }
+    message = {"method": "transactionNotification", "params": {"result": {
+        "signature": "full-cpi-signature", "slot": 123, "transaction": transaction,
+    }}}
+    signature, slot, events, source = Feed._decode_notification(message)
+    assert signature == "full-cpi-signature"
+    assert slot == 123
+    assert source == "transaction"
+    assert len(events) == 1 and events[0][0] == "trade"
+    assert events[0][1]["mint"] == MINT
