@@ -430,6 +430,16 @@ class Sniper:
             "events": [{"kind": kind, "event": event} for kind, event in events],
         })
         # Timer state is advanced on the same decision clock used by the observer.
+        wallet_dispatch_count = self._dispatch_wallet_intelligence_processed(
+            events, signature, slot, source_received_at,
+            decision_received_ms / 1000.0, eligible_launches
+        )
+        self.j.write("sniper_wallet_intelligence_feed_dispatch", {
+            "signature": str(signature), "slot": slot, "source_mode": "processed_websocket",
+            "summaries_dispatched": wallet_dispatch_count,
+            "source_received_at_epoch": round(source_received_at, 6),
+            "decision_received_at_epoch": round(decision_received_ms / 1000.0, 6),
+        })
         self.four_lane_observer.timer_tick(decision_received_ms)
         result = self.four_lane_observer.process_canonical_transaction(
             events, eligible_launches, str(signature), slot, decision_received_ms
@@ -452,16 +462,6 @@ class Sniper:
             "rejected": result.get("rejected", []),
             "execution_status": execution.get("status"),
             "applied_transactions": self.four_lane_observer.coordinator.applied_transactions,
-        })
-        wallet_dispatch_count = self._dispatch_wallet_intelligence_processed(
-            events, signature, slot, source_received_at,
-            decision_received_ms / 1000.0, eligible_launches
-        )
-        self.j.write("sniper_wallet_intelligence_feed_dispatch", {
-            "signature": str(signature), "slot": slot, "source_mode": "processed_websocket",
-            "summaries_dispatched": wallet_dispatch_count,
-            "source_received_at_epoch": round(source_received_at, 6),
-            "decision_received_at_epoch": round(decision_received_ms / 1000.0, 6),
         })
         self._persist_state()
         return result
