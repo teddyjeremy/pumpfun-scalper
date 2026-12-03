@@ -45,7 +45,9 @@ def observer_report():
 
 def test_quality_gate_accepts_fast_paper_path_with_canonical_recovery_warnings():
     report = recovery_report()
-    assert quality_errors(report, processed_dispatches(), observer_report()) == []
+    events = [{"signature": "sig-1"}, {"signature": "sig-2"}]
+    report_observer = {**observer_report(), "applied_transactions": 2}
+    assert quality_errors(report, processed_dispatches(), report_observer, events) == []
     warnings = quality_warnings(report)
     assert any("canonical slots remain unresolved" in item for item in warnings)
     assert any("large websocket reconnect gaps" in item for item in warnings)
@@ -105,3 +107,17 @@ def test_quality_gate_warns_on_feed_disconnects_and_conflicting_payloads():
     assert any("12 websocket disconnects" in item for item in warnings)
     assert any("3 conflicting decoded payloads" in item for item in warnings)
     assert any("2 empty notifications were upgraded" in item for item in warnings)
+
+
+def test_quality_gate_rejects_missing_exact_processed_event_journal():
+    errors = quality_errors(recovery_report(), processed_dispatches(), observer_report(), [])
+    assert any("exact processed-event journal" in item for item in errors)
+
+
+def test_quality_gate_rejects_dispatch_without_exact_payload_and_count_mismatch():
+    report = {**observer_report(), "applied_transactions": 3}
+    errors = quality_errors(
+        recovery_report(), processed_dispatches(), report, [{"signature": "sig-1"}]
+    )
+    assert any("lack exact event journal rows" in item for item in errors)
+    assert any("does not match dispatch journal" in item for item in errors)
