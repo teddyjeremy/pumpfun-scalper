@@ -1,9 +1,9 @@
-name: Wallet Intelligence 10-minute paper learning loop
+name: Wallet Intelligence 15-minute capture and analysis loop
 
 on:
   workflow_dispatch:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "*/15 * * * *"
 
 permissions:
   contents: read
@@ -61,17 +61,17 @@ jobs:
           print("Pinned paper conversion: 1 SOL = USD " + format(price, ".4f"))
           PY
 
-      - name: Capture 10 minutes plus 2-minute outcome-maturation tail (paper only)
+      - name: Capture 13 minutes plus 2-minute outcome-maturation tail (15-minute total, paper only)
         env:
           DATA_DIR: ./capture-data
-          SNIPER_DISCOVERY_SECONDS: "600"
+          SNIPER_DISCOVERY_SECONDS: "780"
           SNIPER_TAIL_SECONDS: "120"
           SNIPER_RECOVERY_DRAIN_TIMEOUT_SECONDS: "60"
         shell: bash
         run: |
-          echo "Starting a 10-minute Wallet Intelligence paper capture plus 2-minute maturation tail."
+          echo "Starting a 15-minute Wallet Intelligence cycle: 13 minutes of discovery plus 2 minutes for wallet-outcome maturation and paper exits."
           echo "MODE=paper. No signing, live transactions, or transaction submission."
-          timeout --signal=INT --kill-after=120s 900s python -m pumpbot.sniper
+          timeout --signal=INT --kill-after=120s 1200s python -m pumpbot.sniper
 
       - name: Generate standard capture report
         if: always()
@@ -188,7 +188,7 @@ jobs:
                   "A decision count is not a fill or a profitable trade.",
                   "No eligible signal is different from missing or stale feed data.",
                   "Wallet scores must be based only on outcomes matured before each signal timestamp.",
-                  "A 10-minute sample is observational and is not evidence of profitability.",
+                  "A 15-minute sample is observational and is not evidence of profitability.",
                   "Paper execution does not guarantee real-world transaction inclusion or price.",
               ],
           }
