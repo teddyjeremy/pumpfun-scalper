@@ -134,11 +134,12 @@ class FourLanePaperObserver:
         if lane == "B":
             if wallet.pending is not None: return "wallet_order_already_pending"
             if wallet.position is not None or entries: return "wallet_position_already_open"
+            if mint in pending and isinstance(pending[mint], dict) and pending[mint].get("signal_ms") is not None:
+                return "candidate_recorded_but_no_confirmation_path"
             if buyers < adapter.min_buyers: return "same_transaction_buyers_below_minimum"
             if buy_sol < adapter.min_buy_sol: return "same_transaction_gross_buy_below_minimum"
             if net <= 0: return "same_transaction_net_flow_not_positive"
             if creator_sell: return "creator_sell_in_signal_transaction"
-            if mint in pending: return "candidate_recorded_but_no_confirmation_path"
             return "no_entry_intent_after_gates"
 
         if lane == "C":
@@ -385,7 +386,11 @@ class FourLanePaperObserver:
                     signal_ms = pending_state.get("signal_ms") if isinstance(pending_state, dict) else None
                     if isinstance(signal_ms, int) and now_ms - signal_ms > confirm_ms:
                         pending_states.pop(pending_mint, None)
-                        self._diag_count(lane, "gate_rejections", "confirmation_window_expired_timer")
+                        expiry_reason = (
+                            "confirmation_window_expired_timer" if lane == "C"
+                            else "candidate_state_expired_without_confirmation_path"
+                        )
+                        self._diag_count(lane, "gate_rejections", expiry_reason)
             if expired:
                 self._diag_count(lane, f'{expired["side"]}_expired')
                 self._diag_count(lane, "gate_rejections", f'{expired["side"]}_order_expired_by_timer')
