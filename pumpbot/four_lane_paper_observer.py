@@ -385,6 +385,10 @@ class FourLanePaperObserver:
                     signal_ms = pending_state.get("signal_ms") if isinstance(pending_state, dict) else None
                     if isinstance(signal_ms, int) and now_ms - signal_ms > confirm_ms:
                         pending_states.pop(pending_mint, None)
+                        self._diag_count(lane, "gate_rejections", "confirmation_window_expired_timer")
+            if expired:
+                self._diag_count(lane, f'{expired["side"]}_expired')
+                self._diag_count(lane, "gate_rejections", f'{expired["side"]}_order_expired_by_timer')
             if expired and expired["side"] == "buy":
                 getattr(adapter, "entries", {}).pop(expired["mint"], None)
                 rolling_state = getattr(adapter, "pending", {}).get(expired["mint"])
@@ -412,7 +416,12 @@ class FourLanePaperObserver:
                 expires_ms=max(1, int(getattr(adapter, "expires_ms", 3000))),
             )
             if self.coordinator.submit(intent):
+                self._diag_count(lane, "exit_signals_emitted")
+                self._diag_count(lane, "orders_submitted")
                 submitted.append(asdict(intent))
+            else:
+                self._diag_count(lane, "orders_rejected")
+                self._diag_count(lane, "gate_rejections", "timer_exit_coordinator_rejected")
         return submitted
 
     @staticmethod
