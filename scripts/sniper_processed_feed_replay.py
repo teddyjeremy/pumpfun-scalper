@@ -306,6 +306,7 @@ def replay(
     take_profit: float = 0.20,
     stop_loss: float = 0.12,
     max_hold_ms: int = 30_000,
+    allow_recovery_fallback: bool = False,
 ) -> dict[str, Any]:
     with open(os.path.join(data_dir, "sol_usd_snapshot.json"), encoding="utf-8") as handle:
         sol_usd = float(json.load(handle)["sol_usd"])
@@ -323,6 +324,14 @@ def replay(
         event_payload_source = "persisted processed websocket event payloads"
         signal_clock = "actual callback processing timestamp"
     else:
+        if not allow_recovery_fallback:
+            raise FileNotFoundError(
+                "Exact production processed-event journal is missing or empty: "
+                f"{processed_event_path}. Refusing to substitute confirmed-block recovery "
+                "summaries for the processed websocket feed. Re-run the observation with "
+                "the current sniper code, or explicitly pass --allow-recovery-fallback "
+                "for a separately labelled counterfactual."
+            )
         summaries_by_signature: dict[str, list[dict]] = defaultdict(list)
         for row in read_jsonl(os.path.join(data_dir, "sniper_transactions_sniper.jsonl")):
             signature = row.get("signature")
@@ -489,6 +498,10 @@ def replay(
         "replay_model": "causal four-lane replay over source-feed-fresh websocket-observed transactions",
         "signal_clock": signal_clock,
         "event_payload_source": event_payload_source,
+        "replay_provenance": (
+            "production_processed_websocket_journal" if processed_event_rows
+            else "recovery_fallback_counterfactual"
+        ),
         "sol_usd": sol_usd,
         "stake_usd": stake_usd,
         "starting_wallet_usd_per_lane": starting_wallet_usd,
@@ -509,7 +522,7 @@ def replay(
         "lanes": lanes,
         "limitations": [
             "When the processed-event journal exists, the replay uses the exact payloads and decision timestamps used by the production fast path.",
-            "Legacy artifacts without the processed-event journal fall back to canonical event payloads joined by signature and use original websocket receive timestamps; this can be slightly optimistic versus actual callback processing time.",
+            "Recovery-fallback counterfactuals are not production processed-feed replays and must not be interpreted as observed strategy performance.",
             "Transactions missing an original websocket receive timestamp or exceeding the freshness limit are excluded, never backdated.",
             "Out-of-order lower-slot notifications are skipped rather than reordered into the past.",
             "Virtual reserve fills do not model leader inclusion, priority-fee bidding, RPC submission failures or guaranteed execution.",
@@ -543,6 +556,10 @@ def main() -> None:
     parser.add_argument("--take-profit", type=float, default=0.20)
     parser.add_argument("--stop-loss", type=float, default=0.12)
     parser.add_argument("--max-hold-ms", type=int, default=30_000)
+    parser.add_argument(
+        "--allow-recovery-fallback", action="store_true",
+        help="Explicitly run a separately labelled counterfactual when the exact processed-event journal is absent.",
+    )
     args = parser.parse_args()
     replay(
         args.data_dir,
@@ -555,6 +572,7 @@ def main() -> None:
         take_profit=args.take_profit,
         stop_loss=args.stop_loss,
         max_hold_ms=args.max_hold_ms,
+        allow_recovery_fallback=args.allow_recovery_fallback,
     )
 
 
