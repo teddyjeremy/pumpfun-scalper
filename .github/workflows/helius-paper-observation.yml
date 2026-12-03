@@ -1,4 +1,4 @@
-name: Helius 10-minute smoke then 1-hour wallet-intelligence paper observation
+name: Helius 10-minute smoke then 30-minute wallet-intelligence paper observation
 
 on:
   workflow_dispatch:
@@ -13,7 +13,7 @@ concurrency:
 jobs:
   smoke-then-hour:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     env:
       MODE: paper
       HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
@@ -101,10 +101,10 @@ jobs:
           if decoded < 1:
               raise SystemExit("SMOKE FAILED: no decoded Pump.fun event reached the observer.")
           if not txs:
-              raise SystemExit("SMOKE FAILED: no canonical launch transaction summary was produced; do not start the 1-hour run.")
+              raise SystemExit("SMOKE FAILED: no canonical launch transaction summary was produced; do not start the 30-minute run.")
           decisions = rows(wallet_decisions)
           if not decisions:
-              raise SystemExit("SMOKE FAILED: wallet-intelligence engine produced no decisions; do not start the 1-hour run.")
+              raise SystemExit("SMOKE FAILED: wallet-intelligence engine produced no decisions; do not start the 30-minute run.")
           print(f"SMOKE PASSED: connections={connected}, decoded_notifications={decoded}, canonical_transaction_summaries={len(txs)}, wallet_intelligence_decisions={len(decisions)}")
           PY
 
@@ -117,21 +117,21 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Run 1-hour selected sniper observation (paper only)
+      - name: Run 30-minute selected sniper observation (paper only)
         env:
           DATA_DIR: ./hour-data
-          SNIPER_DISCOVERY_SECONDS: "3600"
+          SNIPER_DISCOVERY_SECONDS: "1800"
           SNIPER_TAIL_SECONDS: "600"
         shell: bash
         run: |
-          echo "10-minute smoke gate passed. Starting the 60-minute paper observation plus 10-minute tail."
-          timeout --signal=INT --kill-after=120s 4320s python -m pumpbot.sniper
+          echo "10-minute smoke gate passed. Starting the 30-minute paper observation plus 10-minute tail."
+          timeout --signal=INT --kill-after=120s 3000s python -m pumpbot.sniper
 
-      - name: Generate 1-hour observation report
+      - name: Generate 30-minute observation report
         if: always()
         run: python scripts/sniper_report.py --data-dir ./hour-data --out ./report
 
-      - name: Upload 1-hour tapes, checkpoint and reports
+      - name: Upload 30-minute tapes, checkpoint and reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
