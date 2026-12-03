@@ -262,7 +262,7 @@ def test_processed_feed_replay_rejects_applied_dispatch_without_exact_event_row(
         "signature": "missing", "source_mode": "processed_websocket",
         "execution_status": "applied", "dispatch_received_ms": 1000,
     }])
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(ValueError, match="no matching exact processed-event journal row"):
         load_processed_event_candidates(str(data), 3.0)
 
 
