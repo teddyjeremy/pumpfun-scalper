@@ -1,6 +1,7 @@
 name: Sniper historical multi-buyer exact curve replay
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - research/unified-sniper-one-bot
