@@ -86,14 +86,14 @@ class Feed:
                 previous_fingerprint, previous_count, previous_source = previous, 0, "logs"
             if previous_fingerprint == fingerprint:
                 return "duplicate"
-            if previous_source == "logs" and source == "transaction":
+            if previous_count == 0 and event_count > 0:
+                self.seen[sig] = (fingerprint, event_count, source)
+                return "upgrade"
+            if previous_source == "logs" and source == "transaction" and event_count > 0:
                 self.seen[sig] = (fingerprint, event_count, source)
                 return "upgrade"
             if previous_source == "transaction" and source == "logs":
                 return "superseded"
-            if previous_count == 0 and event_count > 0:
-                self.seen[sig] = (fingerprint, event_count, source)
-                return "upgrade"
             return "conflict"
         self.seen[sig] = (fingerprint, event_count, source)
         if len(self.seen) > 200_000:
