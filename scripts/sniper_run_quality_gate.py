@@ -71,9 +71,11 @@ def quality_errors(
     recovery: dict,
     dispatch_rows: list[dict] | None = None,
     observer_shutdown: dict | None = None,
+    processed_event_rows: list[dict] | None = None,
 ) -> list[str]:
     dispatch_rows = dispatch_rows or []
     observer_shutdown = observer_shutdown or {}
+    processed_event_rows = processed_event_rows or []
     errors = []
     if not observer_shutdown:
         errors.append("no four-lane observer shutdown report exists")
@@ -83,6 +85,23 @@ def quality_errors(
     ]
     if not processed_rows:
         errors.append("no processed-websocket four-lane dispatch records were captured")
+    if not processed_event_rows:
+        errors.append("exact processed-event journal is missing or empty")
+    event_signatures = {
+        str(row.get("signature")) for row in processed_event_rows if row.get("signature")
+    }
+    applied_signatures = {
+        str(row.get("signature")) for row in processed_rows
+        if row.get("execution_status") == "applied" and row.get("signature")
+    }
+    missing_event_rows = applied_signatures - event_signatures
+    if missing_event_rows:
+        errors.append(
+            f"{len(missing_event_rows)} applied processed-feed dispatches lack exact event journal rows"
+        )
+    if observer_shutdown and observer_shutdown.get("applied_transactions") is not None:
+        if int(observer_shutdown["applied_transactions"]) != len(applied_signatures):
+            errors.append("observer applied-transaction count does not match dispatch journal")
 
     invalid_statuses = [
         row for row in processed_rows
@@ -127,10 +146,11 @@ def main() -> int:
     for path in glob.glob(os.path.join(args.data_dir, "four_lane_observer_at_shutdown*.jsonl")):
         observer_rows.extend(read_jsonl(path))
     observer_shutdown = observer_rows[-1] if observer_rows else {}
+    processed_event_rows = read_jsonl(os.path.join(args.data_dir, "sniper_processed_events_sniper.jsonl"))
 
     feed_telemetry = read_jsonl(os.path.join(args.data_dir, "sniper_feed_telemetry_sniper.jsonl"))
     warnings = quality_warnings(recovery_rows[-1], feed_telemetry)
-    errors = quality_errors(recovery_rows[-1], dispatch_rows, observer_shutdown)
+    errors = quality_errors(recovery_rows[-1], dispatch_rows, observer_shutdown, processed_event_rows)
     for warning in warnings:
         print(f"::warning::Canonical recovery audit: {warning}")
     if errors:
