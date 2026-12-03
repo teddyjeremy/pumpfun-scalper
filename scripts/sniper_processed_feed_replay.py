@@ -475,7 +475,15 @@ def replay(
         }
 
     result = {
-        "schema_version": 1,
+        "schema_version": 2,
+        "source_run_id": os.environ.get("SNIPER_REPLAY_SOURCE_RUN_ID"),
+        "source_artifact_name": os.environ.get("SNIPER_REPLAY_ARTIFACT_NAME"),
+        "candidate_summary_rows": sum(len(item.get("rows") or []) for item in candidates),
+        "observer_diagnostics": observer.diagnostics,
+        "lane_configuration": {
+            lane: observer._adapter_snapshot(adapter)
+            for lane, adapter in observer.adapters.items()
+        },
         "signal_diagnostics": signal_diagnostics(candidates, entry_window_seconds=30),
         "paper_only": True,
         "replay_model": "causal four-lane replay over source-feed-fresh websocket-observed transactions",
