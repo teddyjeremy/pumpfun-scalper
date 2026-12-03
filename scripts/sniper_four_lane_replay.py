@@ -108,6 +108,11 @@ def replay(data_dir, out_dir, stake_usd=1.0, starting_wallet_usd=10.0, gas_usd=0
         "gas_usd_round_trip":gas_usd,"entry_delay_ms":delay,"take_profit":tp,
         "stop_loss":sl,"max_hold_ms":hold,"entry_decision_window_seconds":entry_window_seconds,"actionable_dispatch_records":len(dispatches),
         "replayed_transactions":replayed,"skipped":dict(skipped),"lanes":lanes,
+        "observer_diagnostics":observer.diagnostics,
+        "lane_configuration":{
+            lane:observer._adapter_snapshot(adapter)
+            for lane,adapter in observer.adapters.items()
+        },
         "limitations":[
           "Only transactions actually dispatched as actionable in the source capture are replayed; stale-feed transactions remain excluded.",
           "Recorded strategy-availability timestamps and confirmed slots are preserved, but this is not a Solana leader/inclusion simulator.",
