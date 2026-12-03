@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-from .curve_replay import quote_buy_exact_quote_in
+from .curve_replay import quote_buy_exact_quote_in, quote_sell_exact_tokens
 
 
 @dataclass(frozen=True)
@@ -238,3 +238,192 @@ class WalletIntelligenceFlowSniper:
                     "virtual_sol_reserves_raw": tx.get("final_virtual_sol_reserves_raw"),
                     "virtual_token_reserves_raw": tx.get("final_virtual_token_reserves_raw"),
                     "fee_bps": tx.get("fee_bps"), "creator_fee_bps": tx.get("creator_fee_bps")}}
+
+
+class WalletIntelligencePaperRunner:
+    """Delayed, exact-curve, persistent paper execution around the single decision engine.
+
+    Entry and exit fills require both a 500ms observation-time delay and a
+    strictly later complete Solana slot. Positions are never force-liquidated
+    from stale marks when no eligible transaction arrives.
+    """
+    def __init__(self, engine: WalletIntelligenceFlowSniper, state_path: str | Path,
+                 *, execution_delay_s: float = 0.5, take_profit: float = 0.20,
+                 stop_loss: float = 0.12, max_hold_s: float = 30.0,
+                 gas_sol: float = 0.0):
+        if execution_delay_s < 0 or not 0 < stop_loss < 1 or take_profit <= 0 or max_hold_s <= 0:
+            raise ValueError("invalid paper execution configuration")
+        self.engine = engine
+        self.state_path = str(state_path)
+        Path(self.state_path).parent.mkdir(parents=True, exist_ok=True)
+        self.execution_delay_s = float(execution_delay_s)
+        self.take_profit = float(take_profit)
+        self.stop_loss = float(stop_loss)
+        self.max_hold_s = float(max_hold_s)
+        self.gas_sol = max(0.0, float(gas_sol))
+        self.pending_entry: dict | None = None
+        self.position: dict | None = None
+        self.pending_exit: dict | None = None
+        with self.engine.wallets._connect() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS wallet_paper_state (
+                id INTEGER PRIMARY KEY CHECK(id=1), state_json TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS wallet_first_buys (
+                wallet TEXT NOT NULL, mint TEXT NOT NULL, entry_ts REAL NOT NULL,
+                entry_price REAL NOT NULL, matured_60 INTEGER NOT NULL DEFAULT 0,
+                matured_120 INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(wallet,mint))""")
+            row = db.execute("SELECT state_json FROM wallet_paper_state WHERE id=1").fetchone()
+            if row:
+                saved = json.loads(row[0])
+                self.pending_entry = saved.get("pending_entry")
+                self.position = saved.get("position")
+                self.pending_exit = saved.get("pending_exit")
+                self.engine.pending = saved.get("engine_pending") or {}
+                self.engine.position = saved.get("engine_position")
+
+    def _save(self):
+        state = json.dumps({
+            "pending_entry": self.pending_entry, "position": self.position,
+            "pending_exit": self.pending_exit, "engine_pending": self.engine.pending,
+            "engine_position": self.engine.position,
+        }, sort_keys=True)
+        with self.engine.wallets._connect() as db:
+            db.execute("""INSERT INTO wallet_paper_state(id,state_json) VALUES(1,?)
+                ON CONFLICT(id) DO UPDATE SET state_json=excluded.state_json""", (state,))
+
+    def _wallet_observations(self, tx: dict):
+        mint = str(tx.get("mint") or "")
+        ts = float(tx.get("timestamp") or 0)
+        price = float(tx.get("final_price_sol") or 0)
+        buys = tx.get("wallet_buy_sol") or {}
+        wallets = [str(w) for w in buys if w]
+        if mint and ts > 0:
+            self.engine.wallets.observe_wallets(wallets, mint, ts)
+            if price > 0:
+                with self.engine.wallets._connect() as db:
+                    for wallet in wallets:
+                        db.execute("""INSERT OR IGNORE INTO wallet_first_buys
+                            (wallet,mint,entry_ts,entry_price) VALUES(?,?,?,?)""",
+                            (wallet, mint, ts, price))
+                    rows = db.execute("""SELECT wallet,mint,entry_ts,entry_price,matured_60,matured_120
+                        FROM wallet_first_buys WHERE mint=?""", (mint,)).fetchall()
+                for wallet, token_mint, entry_ts, entry_price, done60, done120 in rows:
+                    for horizon, done in ((60, done60), (120, done120)):
+                        if not done and ts >= entry_ts + horizon:
+                            self.engine.wallets.add_matured_outcome(
+                                wallet, token_mint, horizon_s=horizon, entry_ts=entry_ts,
+                                matured_ts=ts, return_pct=price / entry_price - 1.0)
+                            with self.engine.wallets._connect() as db:
+                                db.execute(f"UPDATE wallet_first_buys SET matured_{horizon}=1 WHERE wallet=? AND mint=?",
+                                           (wallet, token_mint))
+
+    @staticmethod
+    def _curve(tx: dict):
+        return (int(tx.get("final_virtual_sol_reserves_raw") or 0),
+                int(tx.get("final_virtual_token_reserves_raw") or 0),
+                int(tx.get("fee_bps") or 0), int(tx.get("creator_fee_bps") or 0))
+
+    def _try_entry(self, tx: dict, now: float):
+        p = self.pending_entry
+        if not p or tx.get("mint") != p["mint"] or tx.get("signature") == p["trigger_signature"]:
+            return None
+        if int(tx.get("slot") or 0) <= p["trigger_slot"] or now < p["trigger_received_at"] + self.execution_delay_s:
+            return {"decision": "waiting_delayed_later_slot_entry"}
+        vsol, vtoken, fee, creator_fee = self._curve(tx)
+        try:
+            quote = quote_buy_exact_quote_in(p["stake_lamports"], vsol, vtoken, fee, creator_fee)
+        except (ValueError, TypeError):
+            self.pending_entry = None
+            self.engine.position = None
+            return {"decision": "paper_entry_rejected_invalid_curve_quote"}
+        self.position = {
+            "mint": p["mint"], "stake_lamports": p["stake_lamports"],
+            "entry_tokens_raw": quote["tokens_out"], "entry_cost_lamports": quote["spendable_quote_in"],
+            "entry_timestamp": float(tx["timestamp"]), "entry_received_at": now,
+            "entry_slot": int(tx["slot"]), "entry_signature": tx["signature"],
+            "signal_signature": p["signal_signature"],
+            "confirmation_signature": p["confirmation_signature"],
+            "trigger_signature": p["trigger_signature"], "entry_quote": quote,
+            "status": "open_paper",
+        }
+        self.pending_entry = None
+        self._save()
+        return {"decision": "paper_entry_filled", "mint": self.position["mint"],
+                "entry_signature": tx["signature"], "entry_slot": int(tx["slot"]), "entry_quote": quote}
+
+    def _sell_quote(self, tx: dict):
+        p = self.position
+        vsol, vtoken, fee, creator_fee = self._curve(tx)
+        if not p or min(vsol, vtoken, p["entry_tokens_raw"]) <= 0 or p["entry_tokens_raw"] >= vtoken:
+            return None
+        try:
+            return quote_sell_exact_tokens(p["entry_tokens_raw"], vsol, vtoken, fee, creator_fee)
+        except (ValueError, TypeError):
+            return None
+
+    def process(self, tx: dict, *, observed_at: float | None = None) -> dict:
+        """Consume one complete canonical transaction; return an auditable paper decision."""
+        now = float(observed_at if observed_at is not None else tx.get("observed_at_epoch") or time.time())
+        self._wallet_observations(tx)
+        if self.pending_entry:
+            result = self._try_entry(tx, now)
+            if result is not None:
+                self._save()
+                return result
+        if self.pending_exit and self.position and tx.get("mint") == self.position["mint"]:
+            trigger = self.pending_exit
+            if (int(tx.get("slot") or 0) > trigger["trigger_slot"]
+                    and now >= trigger["trigger_received_at"] + self.execution_delay_s):
+                quote = self._sell_quote(tx)
+                if quote:
+                    p = self.position
+                    net_pnl_lamports = quote["net_quote_out"] - p["entry_cost_lamports"] - int(self.gas_sol * 1e9)
+                    result = {"decision": "paper_exit_filled", "mint": p["mint"],
+                              "exit_signature": tx["signature"], "exit_slot": int(tx["slot"]),
+                              "exit_quote": quote, "net_pnl_sol": net_pnl_lamports / 1e9,
+                              "net_return": net_pnl_lamports / max(1, p["entry_cost_lamports"])}
+                    self.position = None
+                    self.pending_exit = None
+                    self.engine.position = None
+                    self._save()
+                    return result
+            self._save()
+            return {"decision": "waiting_delayed_later_slot_exit"}
+        if self.position:
+            if tx.get("mint") != self.position["mint"] or tx.get("signature") == self.position["entry_signature"]:
+                self._save()
+                return {"decision": "position_open"}
+            quote = self._sell_quote(tx)
+            if quote:
+                p = self.position
+                net_return = (quote["net_quote_out"] - p["entry_cost_lamports"]
+                              - int(self.gas_sol * 1e9)) / max(1, p["entry_cost_lamports"])
+                held = float(tx["timestamp"]) - p["entry_timestamp"]
+                reason = ("take_profit" if net_return >= self.take_profit else
+                          "stop_loss" if net_return <= -self.stop_loss else
+                          "time_cap" if held >= self.max_hold_s else None)
+                if reason:
+                    self.pending_exit = {"reason": reason, "trigger_signature": tx["signature"],
+                                         "trigger_slot": int(tx["slot"]),
+                                         "trigger_received_at": now}
+                    self._save()
+                    return {"decision": "exit_triggered_waiting_delay", "reason": reason,
+                            "executable_net_return": net_return}
+            self._save()
+            return {"decision": "position_marked"}
+        if self.pending_entry:
+            self._save()
+            return {"decision": "entry_pending"}
+        result = self.engine.on_transaction(tx)
+        if result.get("decision") == "paper_entry_candidate":
+            self.pending_entry = {
+                "mint": result["mint"], "stake_lamports": int(round(self.engine.stake_sol * 1e9)),
+                "trigger_signature": tx["signature"], "trigger_slot": int(tx["slot"]),
+                "trigger_received_at": now,
+                "signal_signature": self.engine.position.get("signal_signature"),
+                "confirmation_signature": self.engine.position.get("confirmation_signature"),
+            }
+            result = {"decision": "paper_entry_candidate_waiting_500ms_later_slot",
+                      "mint": result["mint"], "trigger_signature": tx["signature"]}
+        self._save()
+        return result

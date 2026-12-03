@@ -70,3 +70,38 @@ def test_same_slot_cannot_confirm(tmp_path):
     bot = WalletIntelligenceFlowSniper(ledger, min_reserve_sol=0.5, stake_sol=0.01)
     bot.on_transaction(tx("mint", "s1", 10, 100))
     assert bot.on_transaction(tx("mint", "s2", 10, 101))["reason"] == "confirmation_not_in_later_slot"
+
+
+def test_delayed_exact_curve_entry_exit_and_restart(tmp_path):
+    from pumpbot.wallet_intelligence_flow_sniper import WalletIntelligencePaperRunner
+    db_path = tmp_path / "wallets.sqlite"
+    ledger = WalletIntelligence(db_path)
+    engine = WalletIntelligenceFlowSniper(ledger, min_reserve_sol=0.5, stake_sol=0.01)
+    runner = WalletIntelligencePaperRunner(engine, db_path, execution_delay_s=0.5,
+                                           take_profit=0.20, stop_loss=0.12, max_hold_s=30)
+    def row(sig, slot, ts, observed, price=1.0, vsol=2_000_000_000,
+            vtoken=1_000_000_000, buy=1.2):
+        value = tx("mint", sig, slot, ts, buy=buy, price=price, vsol=vsol, vtoken=vtoken)
+        value["observed_at_epoch"] = observed
+        value["fee_bps"] = 100
+        value["creator_fee_bps"] = 50
+        return value
+    assert runner.process(row("s1", 10, 100, 100.0))["decision"] == "signal"
+    assert runner.process(row("s2", 11, 101, 100.1))["decision"] == "confirmed"
+    assert runner.process(row("s3", 12, 102, 100.2))["decision"].startswith("paper_entry_candidate")
+    assert runner.process(row("s4", 13, 103, 100.4))["decision"] == "waiting_delayed_later_slot_entry"
+    entered = runner.process(row("s5", 14, 104, 100.8, vsol=2_200_000_000, vtoken=900_000_000))
+    assert entered["decision"] == "paper_entry_filled"
+    restored_engine = WalletIntelligenceFlowSniper(WalletIntelligence(db_path),
+                                                    min_reserve_sol=0.5, stake_sol=0.01)
+    restored = WalletIntelligencePaperRunner(restored_engine, db_path, execution_delay_s=0.5)
+    assert restored.position["mint"] == "mint"
+    # A profitable executable curve quote creates a delayed exit, never an instant fill.
+    mark = row("s6", 15, 105, 101.0, vsol=3_000_000_000, vtoken=800_000_000)
+    decision = restored.process(mark)
+    assert decision["decision"] == "exit_triggered_waiting_delay"
+    early = row("s7", 16, 106, 101.4, vsol=3_000_000_000, vtoken=800_000_000)
+    assert restored.process(early)["decision"] == "waiting_delayed_later_slot_exit"
+    eligible = row("s8", 17, 107, 101.6, vsol=3_000_000_000, vtoken=800_000_000)
+    assert restored.process(eligible)["decision"] == "paper_exit_filled"
+    assert restored.position is None
