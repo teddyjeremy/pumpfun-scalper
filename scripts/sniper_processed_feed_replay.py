@@ -201,6 +201,28 @@ def load_processed_event_candidates(
     if not event_rows:
         return [], {}, []
 
+    dispatch_path = os.path.join(data_dir, "sniper_four_lane_dispatch_sniper.jsonl")
+    dispatch_rows = read_jsonl(dispatch_path)
+    if not dispatch_rows:
+        raise FileNotFoundError(
+            "Processed-feed replay requires the four-lane dispatch journal to prove "
+            "which processed notifications were actually applied."
+        )
+    applied_dispatches = {
+        str(row.get("signature")): row
+        for row in dispatch_rows
+        if row.get("source_mode") == "processed_websocket"
+        and row.get("execution_status") == "applied"
+        and row.get("signature")
+    }
+    event_signatures = {str(row.get("signature")) for row in event_rows if row.get("signature")}
+    missing_events = sorted(set(applied_dispatches) - event_signatures)
+    if missing_events:
+        raise ValueError(
+            f"{len(missing_events)} applied processed-websocket dispatches have no "
+            "matching exact processed-event journal row; refusing incomplete replay."
+        )
+
     launches = {}
     for row in read_jsonl(os.path.join(data_dir, "sniper_launches_sniper.jsonl")):
         mint = row.get("mint")
@@ -224,9 +246,18 @@ def load_processed_event_candidates(
     seen_signatures = set()
     for sequence, row in enumerate(event_rows):
         signature = str(row.get("signature") or "")
+        dispatch = applied_dispatches.get(signature)
+        if dispatch is None:
+            skipped["processed_event_not_applied_by_observer"] += 1
+            continue
         slot = int(row.get("slot") or 0)
         source_received_at = row.get("source_received_at_epoch")
-        decision_received_ms = int(row.get("decision_received_ms") or 0)
+        journal_decision_ms = int(row.get("decision_received_ms") or 0)
+        dispatch_decision_ms = int(dispatch.get("dispatch_received_ms") or 0)
+        if not journal_decision_ms or journal_decision_ms != dispatch_decision_ms:
+            skipped["processed_dispatch_clock_mismatch"] += 1
+            continue
+        decision_received_ms = dispatch_decision_ms
         source_age = row.get("source_feed_age_seconds")
         processing_age = row.get("processing_feed_age_seconds")
         if not signature or not slot or not decision_received_ms:
@@ -286,7 +317,7 @@ def load_processed_event_candidates(
             "events": events,
             "max_feed_age_seconds": age_for_metrics,
             "processing_feed_age_seconds": processing_age,
-            "observation_sequence": sequence,
+            "observation_sequence": int(dispatch.get("observer_sequence") or sequence),
         })
     candidates.sort(key=lambda item: (
         item["received_ms"], item["observation_sequence"], item["signature"]
