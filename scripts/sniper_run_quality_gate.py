@@ -99,6 +99,19 @@ def quality_errors(
         errors.append(
             f"{len(missing_event_rows)} applied processed-feed dispatches lack exact event journal rows"
         )
+    event_by_signature = {
+        str(row.get("signature")): row for row in processed_event_rows if row.get("signature")
+    }
+    clock_mismatches = [
+        signature for signature in applied_signatures & event_signatures
+        if int(event_by_signature[signature].get("decision_received_ms") or 0)
+        != int(next((row.get("dispatch_received_ms") or 0 for row in processed_rows
+                     if str(row.get("signature")) == signature), 0))
+    ]
+    if clock_mismatches:
+        errors.append(
+            f"{len(clock_mismatches)} applied dispatches disagree with exact processed-event decision timestamps"
+        )
     if observer_shutdown and observer_shutdown.get("applied_transactions") is not None:
         if int(observer_shutdown["applied_transactions"]) != len(applied_signatures):
             errors.append("observer applied-transaction count does not match dispatch journal")
