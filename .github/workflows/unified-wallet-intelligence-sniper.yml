@@ -1,0 +1,36 @@
+name: Unified wallet-intelligence sniper validation
+
+on:
+  pull_request:
+    paths:
+      - "pumpbot/wallet_intelligence_flow_sniper.py"
+      - "tests/test_wallet_intelligence_flow_sniper.py"
+      - ".github/workflows/unified-wallet-intelligence-sniper.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unified-wallet-intelligence-sniper-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  paper-only-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: pip install -r requirements.txt
+      - name: Compile bot and tests
+        run: python -m compileall -q pumpbot tests
+      - name: Run unified wallet-intelligence tests
+        run: pytest -q tests/test_wallet_intelligence_flow_sniper.py
+      - name: Enforce paper-only scope
+        run: |
+          ! grep -nE "sendTransaction|send_raw_transaction|sign_transaction" pumpbot/wallet_intelligence_flow_sniper.py
+          echo "Validation only: this workflow does not connect to a feed or submit transactions."
