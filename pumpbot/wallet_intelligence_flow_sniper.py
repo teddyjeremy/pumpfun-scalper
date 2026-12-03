@@ -199,11 +199,11 @@ class WalletIntelligenceFlowSniper:
             return {"decision": "signal", "reason": "multi_buyer_positive_flow",
                     "wallet_cohorts": cohort}
 
-        elapsed = timestamp - pending["timestamp"]
+        elapsed = timestamp - (pending.get("confirmation_timestamp") if pending["stage"] == "confirmed" else pending["timestamp"])
         if elapsed < 0 or elapsed > self.signal_window_s:
             self.pending.pop(mint, None)
             return {"decision": "reject", "reason": "confirmation_window_expired"}
-        if int(tx["slot"]) <= pending["slot"]:
+        if int(tx["slot"]) <= (pending.get("confirmation_slot") if pending["stage"] == "confirmed" else pending["slot"]):
             return {"decision": "wait", "reason": "confirmation_not_in_later_slot"}
         if pending["stage"] == "signal":
             move = float(tx.get("intra_transaction_price_move") or 0)
