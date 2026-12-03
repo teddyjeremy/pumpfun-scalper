@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "pumpbot/wallet_intelligence_flow_sniper.py"
+      - "pumpbot/sniper.py"
       - "tests/test_wallet_intelligence_flow_sniper.py"
       - ".github/workflows/unified-wallet-intelligence-sniper.yml"
   workflow_dispatch:
