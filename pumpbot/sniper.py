@@ -5,6 +5,8 @@ import asyncio
 import hashlib
 import json
 import os
+import queue
+import threading
 import time
 from dataclasses import dataclass, asdict
 
@@ -103,6 +105,12 @@ class Sniper:
             max_hold_s=MAX_HOLD_SECONDS,
             gas_sol=(ROUND_TRIP_GAS_USD / SOL_USD),
         )
+        self.wallet_intelligence_queue = queue.Queue()
+        self.wallet_intelligence_worker = threading.Thread(
+            target=self._wallet_intelligence_worker_loop,
+            name="wallet-intelligence-paper-worker", daemon=True,
+        )
+        self.wallet_intelligence_worker.start()
         self.j.log(f"Paper wallet conversion snapshot: SOL/USD=${SOL_USD:.6f}; stake=${STAKE_USD:.2f}; starting wallet=${START_WALLET_USD:.2f}")
         self.event_audit = EventIntegrityAudit()
         # Charge half of the configured round-trip network/gas budget at each side.
@@ -215,10 +223,44 @@ class Sniper:
         self.stats["skips"][reason] = self.stats["skips"].get(reason, 0) + 1
 
 
+
+    def _wallet_intelligence_worker_loop(self):
+        while True:
+            item = self.wallet_intelligence_queue.get()
+            try:
+                if item is None:
+                    return
+                tx_summary, observed_at = item
+                result = self.wallet_intelligence_runner.process(tx_summary, observed_at=observed_at)
+                self.j.write("sniper_wallet_intelligence", {
+                    "mint": tx_summary.get("mint"), "signature": tx_summary.get("signature"),
+                    "slot": tx_summary.get("slot"), "observed_at_epoch": round(float(observed_at), 6),
+                    "feed_age_seconds": tx_summary.get("feed_latency_seconds"),
+                    "source_mode": "processed_websocket", **result,
+                })
+            except Exception as exc:
+                self.j.write("sniper_wallet_intelligence_worker_errors", {
+                    "error_type": type(exc).__name__, "error": str(exc),
+                    "mint": item[0].get("mint") if item else None,
+                    "signature": item[0].get("signature") if item else None,
+                })
+                self.j.log(f"wallet-intelligence worker error: {type(exc).__name__}: {exc}")
+            finally:
+                self.wallet_intelligence_queue.task_done()
+
+    def _stop_wallet_intelligence_worker(self):
+        worker = getattr(self, "wallet_intelligence_worker", None)
+        if worker and worker.is_alive():
+            self.wallet_intelligence_queue.join()
+            self.wallet_intelligence_queue.put(None)
+            worker.join(timeout=30)
+            if worker.is_alive():
+                raise RuntimeError("wallet-intelligence worker did not stop cleanly")
+
     def _dispatch_wallet_intelligence_processed(self, events, signature, slot,
                                                  source_received_at, decision_received_at,
                                                  eligible_launches):
-        """Run selected wallet intelligence on timely processed websocket transactions."""
+        """Queue fresh processed-feed summaries for ordered off-loop evaluation."""
         summaries = build_transaction_summaries(events, eligible_launches, str(signature), int(slot))
         dispatched = 0
         for tx_summary in summaries:
@@ -239,12 +281,7 @@ class Sniper:
             tx_summary["feed_latency_seconds"] = round(feed_age, 6)
             tx_summary["source_mode"] = "processed_websocket"
             self.j.write("sniper_wallet_intelligence_transactions", tx_summary)
-            result = self.wallet_intelligence_runner.process(tx_summary, observed_at=float(decision_received_at))
-            self.j.write("sniper_wallet_intelligence", {
-                "mint": tx_summary.get("mint"), "signature": tx_summary.get("signature"),
-                "slot": tx_summary.get("slot"), "observed_at_epoch": round(float(decision_received_at), 6),
-                "feed_age_seconds": round(feed_age, 6), "source_mode": "processed_websocket", **result,
-            })
+            self.wallet_intelligence_queue.put((tx_summary, float(decision_received_at)))
             dispatched += 1
         return dispatched
 
@@ -1206,7 +1243,9 @@ class Sniper:
                 self.timer_tick()
                 self.prune_expired_launches()
                 self.j.status({
-                    "strategy": "pumpfun_launch_sniper_v1", "mode": "paper",
+                    "strategy": "wallet_intelligence_flow_sniper_v1", "mode": "paper",
+                    "strategy_source_mode": "processed_websocket",
+                    "wallet_intelligence_queue_depth": self.wallet_intelligence_queue.qsize(),
                     "elapsed_seconds": round(time.time() - self.started, 1),
                     "discovery_seconds": DISCOVERY_SECONDS, "tail_seconds": TAIL_SECONDS,
                     "wallet_usd": round(self.wallet, 6), "open_mint": self.open_mint,
@@ -1215,6 +1254,8 @@ class Sniper:
         finally:
             feed_task.cancel()
             await asyncio.gather(feed_task, return_exceptions=True)
+            # Drain ordered SQLite worker after feed intake has stopped.
+            self._stop_wallet_intelligence_worker()
             # Stop feed intake first, then let confirmed-slot recovery drain
             # its queue and deferred overflow backlog within the graceful buffer.
             stop_task = asyncio.create_task(recovery.stop(
@@ -1243,7 +1284,9 @@ class Sniper:
             # Persist final observer and lane state after recovery has stopped.
             self._persist_state()
             self.j.status({
-                "strategy": "pumpfun_launch_sniper_v1", "mode": "paper", "wallet_usd": round(self.wallet, 6),
+                "strategy": "wallet_intelligence_flow_sniper_v1", "mode": "paper",
+                "strategy_source_mode": "processed_websocket", "wallet_intelligence_queue_depth": 0,
+                "wallet_usd": round(self.wallet, 6),
                 "stats": self.stats, "shutdown": True, "launches_tracked": len(self.launches),
                 "forward_recovery": recovery_report,
                 "open_position_at_shutdown": self.position,
