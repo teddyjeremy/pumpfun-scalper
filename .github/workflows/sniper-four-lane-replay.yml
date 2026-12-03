@@ -4,8 +4,13 @@ on:
   pull_request:
     paths:
       - pumpbot/four_lane_paper_observer.py
+      - pumpbot/four_lane_adapters.py
+      - pumpbot/forward_paper_exec.py
+      - pumpbot/live_exec_sim.py
+      - pumpbot/transaction_intel.py
       - pumpbot/sniper.py
       - scripts/sniper_four_lane_replay.py
+      - tests/test_four_lane_paper_observer.py
       - .github/workflows/sniper-four-lane-replay.yml
   workflow_dispatch:
     inputs:
