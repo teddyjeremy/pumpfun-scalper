@@ -39,6 +39,10 @@ def replay(data_dir, out_dir, stake_usd=1.0, starting_wallet_usd=10.0, gas_usd=0
         if row.get("signature") and isinstance(row.get("payload"),dict):
             events[str(row["signature"])].append((int(row.get("event_index") or 0),
                 str(row.get("event_type") or ""),row["payload"]))
+    launch_mints = {
+        str(row["mint"]) for row in read_jsonl(os.path.join(data_dir,"sniper_launches_sniper.jsonl"))
+        if row.get("mint")
+    }
     dispatches=[r for r in read_jsonl(os.path.join(data_dir,"sniper_four_lane_dispatch_sniper.jsonl"))
                 if r.get("execution_status")=="applied"]
     dispatches.sort(key=lambda r:(int(r.get("observer_sequence") or 0),int(r.get("dispatch_slot") or 0)))
@@ -69,7 +73,17 @@ def replay(data_dir, out_dir, stake_usd=1.0, starting_wallet_usd=10.0, gas_usd=0
         if not raw:
             skipped["missing_canonical_events"] += 1
             missing_input = True
-        if not txs:
+        tracked_trade_events = [
+            payload for _, kind, payload in raw
+            if kind == "trade" and payload.get("mint") in launch_mints
+        ]
+        if raw and not tracked_trade_events:
+            # The observer sees confirmed chain transactions beyond the active
+            # launch watchlist. Create instructions and unrelated mints are not
+            # expected to have strategy transaction summaries.
+            skipped["no_tracked_launch_trade_event"] += 1
+            continue
+        if tracked_trade_events and not txs:
             skipped["missing_transaction_summaries"] += 1
             missing_input = True
         if slot <= 0:
@@ -125,6 +139,9 @@ def replay(data_dir, out_dir, stake_usd=1.0, starting_wallet_usd=10.0, gas_usd=0
             "unique_dispatch_signatures":len(seen),
             "canonical_event_signatures":len(events),
             "transaction_summary_signatures":len(summaries),
+            "launch_mints_in_capture":len(launch_mints),
+            "dispatches_without_tracked_launch_trade_event":int(skipped.get("no_tracked_launch_trade_event",0)),
+            "dispatches_missing_transaction_summary_for_tracked_trade":int(skipped.get("missing_transaction_summaries",0)),
             "usable_dispatch_records":replayed,
             "records_missing_any_required_input":int(skipped.get("missing_replay_inputs",0)),
         },
